@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Search, RotateCcw, CheckCircle2, AlertCircle, Timer, Trophy, ShieldCheck, Sparkles, Lightbulb, Trash2, Flame, Crown, Info, X, Clock, Eye, Wind, Ghost, Skull, HelpCircle, Globe, Settings, Volume2, VolumeX, Music, UserMinus, Maximize, Download, RefreshCw, AlertTriangle, FastForward, Snowflake, Bug, Users, Swords, ArrowRight, ArrowLeft, Shuffle, UserPlus, Check, MoreVertical, Zap, Sliders   } from 'lucide-react';
+import { Search, RotateCcw, CheckCircle2, AlertCircle, Timer, Trophy, ShieldCheck, Sparkles, Lightbulb, Trash2, Flame, Crown, Info, X, Clock, Eye, Wind, Ghost, Skull, HelpCircle, Globe, Settings, Volume2, VolumeX, Music, UserMinus, Maximize, Download, RefreshCw, AlertTriangle, FastForward, Snowflake, Bug, Users, Swords, ArrowRight, ArrowLeft, Shuffle, UserPlus, Check, MoreVertical, Zap, Sliders, Gift, Lock, Unlock } from 'lucide-react';
 import tmi from 'tmi.js';
 import confetti from 'canvas-confetti';
 import { check } from '@tauri-apps/plugin-updater';
@@ -15,8 +15,29 @@ import { loadStats, saveStats, clearStats } from './lib/persistence';
 import { AUDIO_PATHS } from './constants';
 import { FaTwitch } from "react-icons/fa";
 import "./App.css";
+import { HolidaySnowfall, HolidayGarland, HolidaySantaSleigh, HolidayGrowingTree, SantaHatBadge, isWithinHolidayPeriod, getHolidaySeasonId, HOLIDAY_CHILDREN_AVATARS, HOLIDAY_GRINCH_AVATARS, type HolidayCompanionReaction } from './components/HolidayEffects';
 
-export type GameMode = 'solo' | 'teams';
+export type GameMode = 'solo' | 'teams' | 'holiday';
+
+export interface ActiveHolidayPresent {
+  word: string;
+  ownerTeam: 'children' | 'grinch';
+  spawnedAt: number;
+  exclusiveUntil: number;
+  unlockedAnnounced?: boolean;
+}
+
+export interface ActiveHolidaySnowflake {
+  word: string;
+  spawnedAt: number;
+  expiresAt: number;
+}
+
+const SANTA_TRACK_THRESHOLD = 15; // Points on each team's independent rope from center Santa (0) to trigger a present drop
+const SANTA_TRACK_MULTIPLIER = 0.5; // Multiplier on word length so the present bar doesn't fill too quickly
+const HOLIDAY_PRESENT_TARGET = 10; // First team to collect 10 presents wins
+const HOLIDAY_EXCLUSIVE_MS = 10000; // 10 seconds exclusivity window
+const SNOWFLAKES_PER_SNOWBALL = 4; // 4 collected snowflakes craft 1 snowball for MVP !snow
 
 export interface TeamMemberStat {
   username: string;
@@ -48,6 +69,7 @@ interface FoundWord {
   user: string;
   points: number;
   team?: 'blue' | 'red';
+  isCoal?: boolean;
 }
 
 interface ChatLog {
@@ -56,7 +78,7 @@ interface ChatLog {
   message: string;
   color: string;
   isCorrect?: boolean;
-  team?: 'blue' | 'red' | 'spectator';
+  team?: 'blue' | 'red' | 'children' | 'grinch' | 'spectator';
 }
 
 interface UserStats {
@@ -73,6 +95,8 @@ interface UserStats {
   teamMvp?: number;
   blueTeamMvp?: number;
   redTeamMvp?: number;
+  holidayPoints?: number;
+  holidaySeasonKey?: string;
 }
 
 interface DebugLog {
@@ -97,7 +121,7 @@ export default function App() {
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showGameMenu, setShowGameMenu] = useState(false);
-  const [helpTab, setHelpTab] = useState<'solo' | 'teams'>('solo');
+  const [helpTab, setHelpTab] = useState<'solo' | 'teams' | 'holiday'>('solo');
   const [showChangelog, setShowChangelog] = useState(false);
   const [shuffledLetters, setShuffledLetters] = useState<Letter[]>([]);
   const lettersPoolRef = useRef<Letter[]>([]);
@@ -111,7 +135,7 @@ export default function App() {
     const saved = localStorage.getItem('playedMasterWords');
     return saved ? JSON.parse(saved) : [];
   });
-  const [statsTab, setStatsTab] = useState<'world' | 'points' | 'rounds' | 'games' | 'masters' | 'streaks' | 'shields' | 'teamMvp'>('world');
+  const [statsTab, setStatsTab] = useState<'world' | 'points' | 'rounds' | 'games' | 'masters' | 'streaks' | 'shields' | 'teamMvp' | 'holiday'>('world');
   const [blockedPlayer, setBlockedPlayer] = useState<{ username: string; expiresAt: number } | null>(null);
   const blockedPlayerRef = useRef<{ username: string; expiresAt: number } | null>(null);
   const [frozenWords, setFrozenWords] = useState<Record<string, number>>({});
@@ -119,10 +143,15 @@ export default function App() {
   const frozenWordsRef = useRef<Record<string, number>>({});
   const activeParasitesRef = useRef<Record<string, { victim: string; expiresAt: number }>>({});
 
-  // Team Mode States (Drużynówka / Przeciąganie Liny)
+  // Team Mode States (Drużynówka / Przeciąganie Liny & Holiday Dzieci vs Grinch)
   const [gameMode, setGameMode] = useState<GameMode>(() => {
     const saved = localStorage.getItem('gameMode');
-    return (saved === 'teams' ? 'teams' : 'solo') as GameMode;
+    if (saved === 'teams') return 'teams';
+    if (saved === 'holiday') {
+      const holidayOk = isWithinHolidayPeriod() || localStorage.getItem('devForceHolidayTheme') === 'true';
+      return holidayOk ? 'holiday' : 'solo';
+    }
+    return 'solo';
   });
   const [teamLobbyPlayers, setTeamLobbyPlayers] = useState<string[]>([]);
   const [blueTeam, setBlueTeam] = useState<string[]>([]);
@@ -203,6 +232,42 @@ export default function App() {
   const [teamRound, setTeamRound] = useState<number>(1);
   const [lastPullDelta, setLastPullDelta] = useState<{ team: 'blue' | 'red'; amount: number; word: string; user: string } | null>(null);
 
+  // Holiday Mode States (Dzieci vs Grinch - dwie niezależne liny od Mikołaja po środku)
+  const [holidayTracks, setHolidayTracks] = useState<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
+  const holidayTracksRef = useRef<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
+  const [holidayPresents, setHolidayPresents] = useState<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
+  const holidayPresentsRef = useRef<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
+  const [activeHolidayPresents, setActiveHolidayPresents] = useState<ActiveHolidayPresent[]>([]);
+  const activeHolidayPresentsRef = useRef<ActiveHolidayPresent[]>([]);
+  const [pendingHolidayPresents, setPendingHolidayPresents] = useState<Array<'children' | 'grinch'>>([]);
+  const pendingHolidayPresentsRef = useRef<Array<'children' | 'grinch'>>([]);
+  const [holidayCoalWord, setHolidayCoalWord] = useState<string | null>(null);
+  const holidayCoalWordRef = useRef<string | null>(null);
+  const holidayCoalRoundRef = useRef<number>(-1);
+  const [holidayWinner, setHolidayWinner] = useState<'children' | 'grinch' | null>(null);
+  const holidayWinnerRef = useRef<'children' | 'grinch' | null>(null);
+  const [holidayLastEvent, setHolidayLastEvent] = useState<{ team: 'children' | 'grinch'; amount: number; word: string; user: string; wasPresent?: boolean; queuedPresent?: boolean; isCoal?: boolean } | null>(null);
+  const [holidayNow, setHolidayNow] = useState<number>(() => Date.now());
+  const [holidaySnowflakes, setHolidaySnowflakes] = useState<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
+  const holidaySnowflakesRef = useRef<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
+  const [holidaySnowballs, setHolidaySnowballs] = useState<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
+  const holidaySnowballsRef = useRef<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
+  const [activeSnowflakes, setActiveSnowflakes] = useState<ActiveHolidaySnowflake[]>([]);
+  const activeSnowflakesRef = useRef<ActiveHolidaySnowflake[]>([]);
+  const nextSnowflakeSpawnAtRef = useRef<number>(0);
+  const [holidaySnowFrozenWords, setHolidaySnowFrozenWords] = useState<string[]>([]);
+  const holidaySnowFrozenWordsRef = useRef<string[]>([]);
+  const [holidayRoundMvps, setHolidayRoundMvps] = useState<{ children: string | null; grinch: string | null }>({ children: null, grinch: null });
+  const holidayRoundMvpsRef = useRef<{ children: string | null; grinch: string | null }>({ children: null, grinch: null });
+  const [holidaySnowNotice, setHolidaySnowNotice] = useState<{ message: string; tone: 'warning' | 'freeze' | 'info'; expiresAt: number } | null>(null);
+  const holidaySnowNoticeRef = useRef<{ message: string; tone: 'warning' | 'freeze' | 'info'; expiresAt: number } | null>(null);
+
+  const showHolidaySnowNotice = useCallback((message: string, tone: 'warning' | 'freeze' | 'info' = 'info', durationMs: number = 5500) => {
+    const payload = { message, tone, expiresAt: Date.now() + durationMs };
+    holidaySnowNoticeRef.current = payload;
+    setHolidaySnowNotice(payload);
+  }, []);
+
   // Host toggle and mode for Team Combo Streak (default: FALSE / wyłączone)
   const [enableTeamStreak, setEnableTeamStreak] = useState<boolean>(() => {
     const saved = localStorage.getItem('enableTeamStreak');
@@ -282,6 +347,201 @@ export default function App() {
   const [isDevAuthorized, setIsDevAuthorized] = useState(false);
   const [devPasswordInput, setDevPasswordInput] = useState("");
   const [devCustomGuessWord, setDevCustomGuessWord] = useState("");
+  const [isHolidayDate, setIsHolidayDate] = useState<boolean>(() => isWithinHolidayPeriod());
+  const [devForceHolidayTheme, setDevForceHolidayTheme] = useState<boolean>(() => {
+    return localStorage.getItem('devForceHolidayTheme') === 'true';
+  });
+  useEffect(() => {
+    localStorage.setItem('devForceHolidayTheme', String(devForceHolidayTheme));
+  }, [devForceHolidayTheme]);
+  useEffect(() => {
+    const checkDate = () => setIsHolidayDate(isWithinHolidayPeriod());
+    checkDate();
+    const timer = setInterval(checkDate, 60000);
+    return () => clearInterval(timer);
+  }, []);
+  const isHolidayActive = isHolidayDate || devForceHolidayTheme;
+  const isHolidayActiveRef = useRef(isHolidayActive);
+  useEffect(() => {
+    isHolidayActiveRef.current = isHolidayActive;
+    if (isHolidayActive) {
+      document.documentElement.classList.add('theme-christmas');
+    } else {
+      document.documentElement.classList.remove('theme-christmas');
+      if (gameModeRef.current === 'holiday' && gameStateRef.current === 'lobby') {
+        setGameMode('solo');
+        localStorage.setItem('gameMode', 'solo');
+      }
+    }
+    return () => {
+      document.documentElement.classList.remove('theme-christmas');
+    };
+  }, [isHolidayActive]);
+
+  const currentHolidaySeasonId = getHolidaySeasonId();
+  const [blizzardMode, setBlizzardMode] = useState<boolean>(false);
+
+  // Automatic random gentle blizzard ("Zamieć") bursts during holiday edition
+  useEffect(() => {
+    if (!isHolidayActive) {
+      setBlizzardMode(false);
+      return;
+    }
+
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const scheduleNext = (currentlyOn: boolean) => {
+      if (cancelled) return;
+      const delayMs = currentlyOn
+        ? 10000 + Math.random() * 6000   // Active breeze lasts 10s – 16s
+        : 22000 + Math.random() * 26000; // Calm interval lasts 22s – 48s
+      timerId = setTimeout(() => {
+        if (cancelled) return;
+        const nextState = !currentlyOn;
+        setBlizzardMode(nextState);
+        scheduleNext(nextState);
+      }, delayMs);
+    };
+
+    scheduleNext(false);
+
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [isHolidayActive]);
+
+  const [gustActive, setGustActive] = useState<boolean>(false);
+  const gustTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerSnowGust = useCallback((ms: number = 3200) => {
+    if (!isHolidayActiveRef.current) return;
+    if (gustTimeoutRef.current) clearTimeout(gustTimeoutRef.current);
+    setGustActive(true);
+    gustTimeoutRef.current = setTimeout(() => {
+      setGustActive(false);
+    }, ms);
+  }, []);
+
+  const [showSantaSleigh, setShowSantaSleigh] = useState<boolean>(false);
+  const santaSleighTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerSantaSleigh = useCallback((ms: number = 7000) => {
+    if (!isHolidayActiveRef.current) return;
+    if (santaSleighTimeoutRef.current) clearTimeout(santaSleighTimeoutRef.current);
+    setShowSantaSleigh(true);
+    santaSleighTimeoutRef.current = setTimeout(() => {
+      setShowSantaSleigh(false);
+    }, ms);
+  }, []);
+
+  const [holidayCompanionReaction, setHolidayCompanionReaction] = useState<HolidayCompanionReaction | null>(null);
+  const companionReactionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerCompanionReaction = useCallback((side: 'children' | 'grinch', type: 'present' | 'coal', byUser?: string) => {
+    if (!isHolidayActiveRef.current) return;
+    if (companionReactionTimeoutRef.current) clearTimeout(companionReactionTimeoutRef.current);
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setHolidayCompanionReaction({ id, side, type, byUser });
+    companionReactionTimeoutRef.current = setTimeout(() => {
+      setHolidayCompanionReaction(null);
+    }, type === 'present' ? 2700 : 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (gustTimeoutRef.current) clearTimeout(gustTimeoutRef.current);
+      if (santaSleighTimeoutRef.current) clearTimeout(santaSleighTimeoutRef.current);
+      if (companionReactionTimeoutRef.current) clearTimeout(companionReactionTimeoutRef.current);
+    };
+  }, []);
+
+  const [holidayTreeStage, setHolidayTreeStage] = useState<number>(0);
+  const effectiveTreeStage = gameMode === 'holiday'
+    ? Math.min(10, holidayTreeStage + holidayPresents.children + holidayPresents.grinch)
+    : Math.min(10, holidayTreeStage);
+
+  const [holidayAvatarPair, setHolidayAvatarPair] = useState<{ childIdx: number; grinchIdx: number }>(() => ({
+    childIdx: Math.floor(Math.random() * HOLIDAY_CHILDREN_AVATARS.length),
+    grinchIdx: Math.floor(Math.random() * HOLIDAY_GRINCH_AVATARS.length)
+  }));
+
+  const [holidayDisplayNicks, setHolidayDisplayNicks] = useState<{ left: string | null; right: string | null }>({
+    left: null,
+    right: null
+  });
+
+  const randomizeHolidayAvatars = useCallback((modeOverride?: 'solo' | 'teams' | 'holiday', freshSession = false) => {
+    setHolidayAvatarPair(prev => {
+      const pickNext = (prevIdx: number, len: number) => {
+        if (len <= 1) return 0;
+        const candidates = Array.from({ length: len }, (_, i) => i).filter(i => i !== prevIdx);
+        return candidates[Math.floor(Math.random() * candidates.length)];
+      };
+      return {
+        childIdx: pickNext(prev.childIdx, HOLIDAY_CHILDREN_AVATARS.length),
+        grinchIdx: pickNext(prev.grinchIdx, HOLIDAY_GRINCH_AVATARS.length)
+      };
+    });
+
+    const mode = modeOverride ?? gameModeRef.current;
+    const pickNick = (pool: string[], prevNick: string | null, exclude?: string | null): string | null => {
+      const unique = Array.from(new Set(pool.map(p => p.trim()).filter(Boolean)));
+      const available = exclude ? unique.filter(p => p.toLowerCase() !== exclude.toLowerCase()) : unique;
+      if (available.length === 0) return null;
+      const withoutPrev = available.length > 1 && prevNick
+        ? available.filter(p => p.toLowerCase() !== prevNick.toLowerCase())
+        : available;
+      const candidates = withoutPrev.length > 0 ? withoutPrev : available;
+      return candidates[Math.floor(Math.random() * candidates.length)];
+    };
+
+    setHolidayDisplayNicks(prev => {
+      if (mode === 'teams' || mode === 'holiday') {
+        return {
+          left: pickNick(blueTeamRef.current, prev.left),
+          right: pickNick(redTeamRef.current, prev.right)
+        };
+      }
+      if (freshSession) {
+        return { left: null, right: null };
+      }
+      const soloPool = [
+        ...Object.keys(sessionScoresRef.current || {}),
+        ...foundWordsRef.current.map(fw => fw.user).filter(Boolean)
+      ];
+      const nextLeft = pickNick(soloPool, prev.left);
+      const nextRight = pickNick(soloPool, prev.right, nextLeft);
+      return { left: nextLeft, right: nextRight };
+    });
+  }, []);
+
+  useEffect(() => {
+    if (gameState !== 'playing' || gameMode !== 'solo') return;
+    const activePool = Array.from(new Set([
+      ...Object.keys(sessionScores || {}),
+      ...foundWords.map(fw => fw.user).filter(Boolean)
+    ]));
+    if (activePool.length === 0) return;
+
+    setHolidayDisplayNicks(prev => {
+      if (prev.left && prev.right) return prev;
+      let nextLeft = prev.left;
+      let nextRight = prev.right;
+      if (!nextLeft) {
+        const candidates = activePool.filter(n => !nextRight || n.toLowerCase() !== nextRight.toLowerCase());
+        const pool = candidates.length > 0 ? candidates : activePool;
+        nextLeft = pool[Math.floor(Math.random() * pool.length)];
+      }
+      if (!nextRight) {
+        const candidates = activePool.filter(n => !nextLeft || n.toLowerCase() !== nextLeft.toLowerCase());
+        if (candidates.length > 0) {
+          nextRight = candidates[Math.floor(Math.random() * candidates.length)];
+        }
+      }
+      if (nextLeft === prev.left && nextRight === prev.right) return prev;
+      return { left: nextLeft, right: nextRight };
+    });
+  }, [gameState, gameMode, sessionScores, foundWords]);
+
   const [appVersion, setAppVersion] = useState(CHANGELOG_DATA[0]?.version || '0.2.4');
   const [timeLeft, setTimeLeft] = useState(INITIAL_TIME);
   const [hints, setHints] = useState<Record<string, number[]>>({}); // word: revealedIndices[]
@@ -339,21 +599,49 @@ export default function App() {
     setTimeout(() => setFeedback({ message: "", type: null }), 2000);
   }, [playSound]);
 
-  // Manage background music
+  const currentMusicPathRef = useRef<string>('');
+  const holidayMusicMissingRef = useRef<boolean>(false);
+
+  // Manage background music (automatically plays Christmas music during holiday period when available)
   useEffect(() => {
-    if (!musicRef.current) {
-      musicRef.current = new Audio(AUDIO_PATHS.BACKGROUND_MUSIC);
-      musicRef.current.loop = true;
+    const desiredPath =
+      isHolidayActive && !holidayMusicMissingRef.current
+        ? AUDIO_PATHS.HOLIDAY_BACKGROUND_MUSIC
+        : AUDIO_PATHS.BACKGROUND_MUSIC;
+
+    if (!musicRef.current || currentMusicPathRef.current !== desiredPath) {
+      if (musicRef.current) {
+        musicRef.current.pause();
+        musicRef.current.onerror = null;
+      }
+      const audio = new Audio(desiredPath);
+      audio.loop = true;
+      audio.onerror = () => {
+        if (desiredPath === AUDIO_PATHS.HOLIDAY_BACKGROUND_MUSIC && !holidayMusicMissingRef.current) {
+          holidayMusicMissingRef.current = true;
+          const fallback = new Audio(AUDIO_PATHS.BACKGROUND_MUSIC);
+          fallback.loop = true;
+          fallback.volume = musicVolume;
+          currentMusicPathRef.current = AUDIO_PATHS.BACKGROUND_MUSIC;
+          musicRef.current = fallback;
+          fallback.play().catch(e => console.log("Music blocked until interaction:", e));
+        }
+      };
+      currentMusicPathRef.current = desiredPath;
+      musicRef.current = audio;
     }
+
     musicRef.current.volume = musicVolume;
     musicRef.current.play().catch(e => console.log("Music blocked until interaction:", e));
+  }, [musicVolume, gameState, isHolidayActive]);
 
+  useEffect(() => {
     return () => {
       if (musicRef.current) {
         musicRef.current.pause();
       }
     };
-  }, [musicVolume, gameState]);
+  }, []);
   
   // Time warning sound (looping from 20s)
   useEffect(() => {
@@ -614,6 +902,33 @@ export default function App() {
     setActiveAdrenaline(null);
     setAdrenalineUsedCount({ blue: 0, red: 0 });
     adrenalineUsedCountRef.current = { blue: 0, red: 0 };
+    setHolidayTracks({ children: 0, grinch: 0 });
+    holidayTracksRef.current = { children: 0, grinch: 0 };
+    setHolidayPresents({ children: 0, grinch: 0 });
+    holidayPresentsRef.current = { children: 0, grinch: 0 };
+    setActiveHolidayPresents([]);
+    activeHolidayPresentsRef.current = [];
+    setPendingHolidayPresents([]);
+    pendingHolidayPresentsRef.current = [];
+    setHolidayCoalWord(null);
+    holidayCoalWordRef.current = null;
+    holidayCoalRoundRef.current = -1;
+    setHolidayWinner(null);
+    holidayWinnerRef.current = null;
+    setHolidayLastEvent(null);
+    setHolidaySnowflakes({ children: 0, grinch: 0 });
+    holidaySnowflakesRef.current = { children: 0, grinch: 0 };
+    setHolidaySnowballs({ children: 0, grinch: 0 });
+    holidaySnowballsRef.current = { children: 0, grinch: 0 };
+    setActiveSnowflakes([]);
+    activeSnowflakesRef.current = [];
+    nextSnowflakeSpawnAtRef.current = 0;
+    setHolidaySnowFrozenWords([]);
+    holidaySnowFrozenWordsRef.current = [];
+    setHolidayRoundMvps({ children: null, grinch: null });
+    holidayRoundMvpsRef.current = { children: null, grinch: null };
+    setHolidaySnowNotice(null);
+    holidaySnowNoticeRef.current = null;
     matchEndingRef.current = false;
     teamMatchWinnerRef.current = null;
     teamWinReasonRef.current = null;
@@ -749,6 +1064,37 @@ export default function App() {
     
     addDebugLog("Processing Results", { isSuccess, level: levelIndex, sessionId: currentSessionIdRef.current });
 
+    if (gameModeRef.current === 'holiday') {
+      setActiveAdrenaline(null);
+      let winner = holidayWinnerRef.current;
+      if (!winner) {
+        if (holidayPresentsRef.current.children >= HOLIDAY_PRESENT_TARGET) {
+          winner = 'children';
+          holidayWinnerRef.current = 'children';
+          setHolidayWinner('children');
+        } else if (holidayPresentsRef.current.grinch >= HOLIDAY_PRESENT_TARGET) {
+          winner = 'grinch';
+          holidayWinnerRef.current = 'grinch';
+          setHolidayWinner('grinch');
+        } else {
+          winner = null;
+          holidayWinnerRef.current = null;
+          setHolidayWinner(null);
+          matchEndingRef.current = false;
+        }
+      }
+      if (winner !== null) {
+        pendingHolidayPresentsRef.current = [];
+        setPendingHolidayPresents([]);
+      }
+      addDebugLog("Holiday Round Finished", {
+        winner,
+        presents: holidayPresentsRef.current,
+        holidayTracks: holidayTracksRef.current,
+        pendingPresents: pendingHolidayPresentsRef.current
+      });
+    }
+
     let roundTeamWinner: 'blue' | 'red' | 'draw' | null = null;
     if (gameModeRef.current === 'teams') {
       setActiveAdrenaline(null);
@@ -786,7 +1132,7 @@ export default function App() {
 
     const contributors = foundWordsRef.current.reduce((acc, fw) => {
       const key = fw.user.toLowerCase();
-      acc[key] = (acc[key] || 0) + fw.word.length;
+      acc[key] = (acc[key] || 0) + (fw.isCoal ? 0 : fw.word.length);
       return acc;
     }, {} as Record<string, number>);
     const sortedRound = (Object.entries(contributors) as [string, number][]).sort((a, b) => b[1] - a[1]);
@@ -818,7 +1164,7 @@ export default function App() {
       const roundPlayerSet = new Set(Object.keys(contributors));
 
       // Update maxLevelReached for all contributors in this round (ONLY in classic mode)
-      if (gameModeRef.current !== 'teams') {
+      if (gameModeRef.current === 'solo') {
         roundPlayerSet.forEach(userKey => {
           if (next[userKey]) {
             next[userKey] = {
@@ -842,8 +1188,8 @@ export default function App() {
         }
       }
 
-      // 2. Award Participation and Streaks ONLY on Success (or on Team victory / ongoing team match)
-      const isOngoingTeamMatch = gameModeRef.current === 'teams' && !teamWinner;
+      // 2. Award Participation and Streaks ONLY on Success (or on Team/Holiday match)
+      const isOngoingTeamMatch = (gameModeRef.current === 'teams' && !teamWinner) || gameModeRef.current === 'holiday';
 
       // Award +1 Team MVP to the highest-scoring player on each team.
       // Only players with >0 points qualify; empty teams receive no MVP.
@@ -948,6 +1294,15 @@ export default function App() {
     });
 
     setGameState('roundSummary');
+
+    const isFull100Clear = possibleAnswersRef.current.length > 0 && foundWordsRef.current.length >= possibleAnswersRef.current.length;
+    if (isHolidayActiveRef.current && isFull100Clear) {
+      triggerSantaSleigh(7000);
+    }
+
+    if (isHolidayActiveRef.current && (isSuccess || gameModeRef.current === 'teams' || gameModeRef.current === 'holiday')) {
+      setHolidayTreeStage(prev => Math.min(10, prev + 1));
+    }
     
     // Play round end sound
     if (gameModeRef.current === 'teams') {
@@ -957,10 +1312,219 @@ export default function App() {
       } else {
         playSound(AUDIO_PATHS.ROUND_SUCCESS, 0.7);
       }
+    } else if (gameModeRef.current === 'holiday') {
+      playSound(AUDIO_PATHS.ROUND_SUCCESS, holidayWinnerRef.current ? 1 : 0.7);
     } else {
       playSound(isSuccess ? AUDIO_PATHS.ROUND_SUCCESS : AUDIO_PATHS.ROUND_FAILURE, 1);
     }
-  }, [levelIndex, addDebugLog, playSound]);
+  }, [levelIndex, addDebugLog, playSound, triggerSantaSleigh]);
+
+  // Holiday Mode 10s Exclusivity Ticker & Unlock Announcement
+  useEffect(() => {
+    if (gameState !== 'playing' || gameMode !== 'holiday') return;
+
+    const tick = setInterval(() => {
+      const now = Date.now();
+      setHolidayNow(now);
+
+      const current = activeHolidayPresentsRef.current;
+      let changed = false;
+      const unlockedWords: string[] = [];
+
+      const updated = current.map(p => {
+        if (!p.unlockedAnnounced && now >= p.exclusiveUntil) {
+          changed = true;
+          unlockedWords.push(p.word);
+          return { ...p, unlockedAnnounced: true };
+        }
+        return p;
+      });
+
+      if (changed) {
+        activeHolidayPresentsRef.current = updated;
+        setActiveHolidayPresents(updated);
+        if (unlockedWords.length > 0) {
+          showFeedback(`⏰ CZAS MINĄŁ! PREZENT "${unlockedWords[0]}" JEST OTWARTY DLA OBU DRUŻYN! 🎁`, "freeze");
+        }
+      }
+    }, 500);
+
+    return () => clearInterval(tick);
+  }, [gameState, gameMode, showFeedback]);
+
+  // Spawn any queued Holiday Presents from the previous round AND 1 Coal (Węgiel) word per round
+  useEffect(() => {
+    if (gameState !== 'playing' || gameMode !== 'holiday') return;
+
+    if (holidayWinnerRef.current !== null || matchEndingRef.current) {
+      pendingHolidayPresentsRef.current = [];
+      setPendingHolidayPresents([]);
+      return;
+    }
+
+    if (pendingHolidayPresentsRef.current.length > 0) {
+      const queue = [...pendingHolidayPresentsRef.current];
+      const existingPresentWords = new Set(activeHolidayPresentsRef.current.map(p => p.word));
+      const freePool = possibleAnswersRef.current
+        .filter(
+          w =>
+            !processedWordsInRoundRef.current.has(w) &&
+            !existingPresentWords.has(w) &&
+            w !== holidayCoalWordRef.current &&
+            !holidaySnowFrozenWordsRef.current.includes(w)
+        )
+        .sort(() => Math.random() - 0.5);
+
+      const now = Date.now();
+      const newlySpawned: ActiveHolidayPresent[] = [];
+      const remainingQueue: Array<'children' | 'grinch'> = [];
+
+      for (const teamOwner of queue) {
+        const targetWord = freePool.pop();
+        if (targetWord) {
+          newlySpawned.push({
+            word: targetWord,
+            ownerTeam: teamOwner,
+            spawnedAt: now,
+            exclusiveUntil: now + HOLIDAY_EXCLUSIVE_MS,
+            unlockedAnnounced: false
+          });
+        } else {
+          remainingQueue.push(teamOwner);
+        }
+      }
+
+      if (newlySpawned.length > 0) {
+        const updatedPresents = [...activeHolidayPresentsRef.current, ...newlySpawned];
+        activeHolidayPresentsRef.current = updatedPresents;
+        setActiveHolidayPresents(updatedPresents);
+        setHolidayNow(now);
+
+        setHints(prev => {
+          const next = { ...prev };
+          for (const spawned of newlySpawned) {
+            const targetWord = spawned.word;
+            const existing = next[targetWord] || [];
+            const desiredCount = Math.min(targetWord.length - 1, Math.ceil(targetWord.length * 0.5));
+            const nextRevealed = [...existing];
+            const remainingIndices = Array.from({ length: targetWord.length }, (_, i) => i)
+              .filter(i => !nextRevealed.includes(i))
+              .sort(() => Math.random() - 0.5);
+            while (nextRevealed.length < desiredCount && remainingIndices.length > 0) {
+              const idxToReveal = remainingIndices.pop();
+              if (idxToReveal !== undefined) nextRevealed.push(idxToReveal);
+            }
+            next[targetWord] = nextRevealed.sort((a, b) => a - b);
+          }
+          return next;
+        });
+
+        const summaryLabels = newlySpawned
+          .map(p => `${p.ownerTeam === 'children' ? 'DZIECI' : 'GRINCH'} ("${p.word}")`)
+          .join(' • ');
+        showFeedback(`🎁 ZALEGŁY PREZENT Z POPRZEDNIEJ RUNDY! ${summaryLabels} (50% LITER, 10s)!`, "success");
+      }
+
+      pendingHolidayPresentsRef.current = remainingQueue;
+      setPendingHolidayPresents(remainingQueue);
+    }
+
+    // Spawn 1 Coal (Węgiel) word per round on an unguessed non-present word
+    if (holidayCoalRoundRef.current !== teamRound) {
+      holidayCoalRoundRef.current = teamRound;
+      const presentWords = new Set(activeHolidayPresentsRef.current.map(p => p.word));
+      const coalPool = possibleAnswersRef.current.filter(
+        w => !processedWordsInRoundRef.current.has(w) && !presentWords.has(w) && !holidaySnowFrozenWordsRef.current.includes(w)
+      );
+      const nonMasterCoalPool = coalPool.filter(w => w !== currentLevelRef.current.masterWord);
+      const finalCoalPool = nonMasterCoalPool.length > 0 ? nonMasterCoalPool : coalPool;
+      if (finalCoalPool.length > 0) {
+        const pickedCoal = finalCoalPool[Math.floor(Math.random() * finalCoalPool.length)];
+        holidayCoalWordRef.current = pickedCoal;
+        setHolidayCoalWord(pickedCoal);
+      } else {
+        holidayCoalWordRef.current = null;
+        setHolidayCoalWord(null);
+      }
+    }
+  }, [gameState, gameMode, possibleAnswers, teamRound, showFeedback]);
+
+  // Snowflake Falling & Melting Simulation in Holiday Mode (1 normally, occasionally 2, random spawn & melt time)
+  useEffect(() => {
+    if (gameState !== 'playing' || gameMode !== 'holiday') return;
+
+    if (activeSnowflakesRef.current.length === 0 && nextSnowflakeSpawnAtRef.current === 0) {
+      nextSnowflakeSpawnAtRef.current = Date.now() + 2000 + Math.random() * 5000;
+    }
+
+    const simInterval = setInterval(() => {
+      if (holidayWinnerRef.current !== null || matchEndingRef.current) return;
+      const now = Date.now();
+
+      // Clear expired special notice above chat
+      if (holidaySnowNoticeRef.current && now >= holidaySnowNoticeRef.current.expiresAt) {
+        holidaySnowNoticeRef.current = null;
+        setHolidaySnowNotice(null);
+      }
+
+      const current = activeSnowflakesRef.current;
+      const filtered = current.filter(
+        sf =>
+          now < sf.expiresAt &&
+          !processedWordsInRoundRef.current.has(sf.word) &&
+          !holidaySnowFrozenWordsRef.current.includes(sf.word)
+      );
+
+      if (filtered.length !== current.length) {
+        activeSnowflakesRef.current = filtered;
+        setActiveSnowflakes(filtered);
+        if (filtered.length === 0) {
+          nextSnowflakeSpawnAtRef.current = now + 2200 + Math.random() * 5800;
+        }
+      }
+
+      if (filtered.length === 0) {
+        if (nextSnowflakeSpawnAtRef.current === 0) {
+          nextSnowflakeSpawnAtRef.current = now + 2200 + Math.random() * 5800;
+        } else if (now >= nextSnowflakeSpawnAtRef.current) {
+          const eligiblePool = possibleAnswersRef.current.filter(
+            w =>
+              !processedWordsInRoundRef.current.has(w) &&
+              !holidaySnowFrozenWordsRef.current.includes(w)
+          );
+          if (eligiblePool.length > 0) {
+            const shuffled = [...eligiblePool].sort(() => Math.random() - 0.5);
+            const firstWord = shuffled[0];
+            const makeLifetime = () =>
+              Math.random() < 0.5
+                ? 6000 + Math.random() * 6500 // shorter duration (6s - 12.5s)
+                : 12500 + Math.random() * 11500; // longer duration (12.5s - 24s)
+
+            const spawned: ActiveHolidaySnowflake[] = [
+              { word: firstWord, spawnedAt: now, expiresAt: now + makeLifetime() }
+            ];
+
+            // Occasionally 2 snowflakes appear simultaneously on distinct unguessed tiles
+            if (shuffled.length > 1 && Math.random() < 0.28) {
+              spawned.push({
+                word: shuffled[1],
+                spawnedAt: now,
+                expiresAt: now + makeLifetime()
+              });
+            }
+
+            activeSnowflakesRef.current = spawned;
+            setActiveSnowflakes(spawned);
+            nextSnowflakeSpawnAtRef.current = 0;
+          } else {
+            nextSnowflakeSpawnAtRef.current = now + 3000;
+          }
+        }
+      }
+    }, 400);
+
+    return () => clearInterval(simInterval);
+  }, [gameState, gameMode, possibleAnswers]);
 
   // Timer logic
   useEffect(() => {
@@ -998,13 +1562,14 @@ export default function App() {
       if (countdownValue <= 0) {
         setGameState('playing');
         setLastActionTime(Date.now());
+        triggerSnowGust(3200);
       } else {
         setCountdownValue(prev => prev - 1);
       }
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [gameState, countdownValue]);
+  }, [gameState, countdownValue, triggerSnowGust]);
 
   const shuffleLetters = useCallback((forceRerollSpecial: boolean = false) => {
     // If pool is empty or level changed or forced, initialize it
@@ -1021,8 +1586,8 @@ export default function App() {
         isHidden: false
       }));
       
-      // Add hidden letter logic
-      if (levelIndex + 1 >= 16) {
+      // Add hidden letter logic (disabled in Holiday mode)
+      if (gameModeRef.current !== 'holiday' && levelIndex + 1 >= 16) {
         const hiddenCount = levelIndex + 1 >= 30 ? 2 : 1;
         const availableIndices = Array.from({ length: letters.length }, (_, i) => i);
         
@@ -1034,8 +1599,8 @@ export default function App() {
         }
       }
       
-      // Add decoy letter from level 10 onwards
-      if (levelIndex + 1 >= 10) {
+      // Add decoy letter from level 10 onwards (disabled in Holiday mode)
+      if (gameModeRef.current !== 'holiday' && levelIndex + 1 >= 10) {
         const decoyCount = levelIndex + 1 >= 45 ? 2 : 1;
         const alphabet = "AĄBCĆDEĘFGHIJKLŁMNŃOÓPRSŚTUWYZŹŻ";
         for (let i = 0; i < decoyCount; i++) {
@@ -1046,8 +1611,16 @@ export default function App() {
       }
       lettersPoolRef.current = letters;
 
-      // Assign Special Words
+      // Assign Special Words (NO classic/team bonuses or penalties in Holiday mode)
       const newSpecialWords: Record<string, SpecialWordType> = {};
+      if (gameModeRef.current === 'holiday') {
+        setSpecialWords({});
+        specialWordsRef.current = {};
+        setIsTimeFrozen(false);
+        setIsDarknessActive(false);
+        setShuffledLetters([...lettersPoolRef.current].sort(() => Math.random() - 0.5));
+        return;
+      }
       
       // Level 1-3: 2 positive special words
       // Level 4-14: 2 positive
@@ -1118,11 +1691,14 @@ export default function App() {
     return () => clearInterval(interval);
   }, [shuffleLetters]);
 
-  // Round transition logic (100% completion)
+  // Round transition logic (100% completion — ignoring words frozen for the whole round in Holiday mode)
   useEffect(() => {
-    if (foundWords.length === possibleAnswers.length && possibleAnswers.length > 0 && gameState === 'playing') {
+    const solvableTotal = gameMode === 'holiday'
+      ? possibleAnswers.filter(w => !holidaySnowFrozenWords.includes(w) || foundWords.some(fw => fw.word === w)).length
+      : possibleAnswers.length;
+    if (foundWords.length >= solvableTotal && possibleAnswers.length > 0 && gameState === 'playing') {
       // Immediate guard check to prevent multiple timeouts being scheduled
-      if (awardProcessedRef.current) return;
+      if (awardProcessedRef.current || matchEndingRef.current) return;
       
       triggerConfetti(true);
       showFeedback("POZIOM WYCZYSZCZONY!", "success");
@@ -1133,7 +1709,7 @@ export default function App() {
       
       return () => clearTimeout(timer);
     }
-  }, [foundWords, possibleAnswers, gameState, processRoundResults]);
+  }, [foundWords, possibleAnswers, gameState, gameMode, holidaySnowFrozenWords, processRoundResults]);
 
   // Hint Logic: Reveal a letter if no correct guess for 30 seconds
   useEffect(() => {
@@ -1150,7 +1726,9 @@ export default function App() {
   }, [lastActionTime, foundWords, hints, gameState]);
 
   const revealRandomHint = () => {
-    const hiddenWords = possibleAnswers.filter(word => !foundWords.find(fw => fw.word === word));
+    const hiddenWords = possibleAnswers.filter(
+      word => !foundWords.find(fw => fw.word === word) && !(gameMode === 'holiday' && holidaySnowFrozenWords.includes(word))
+    );
     if (hiddenWords.length === 0) return;
     
     const randomWord = hiddenWords[Math.floor(Math.random() * hiddenWords.length)];
@@ -1208,6 +1786,7 @@ export default function App() {
     setBlockedPlayer(null);
     setLastActionTime(Date.now());
     setTimeLeft(INITIAL_TIME);
+    randomizeHolidayAvatars();
     setCountdownValue(5);
     setGameState('countdown');
   };
@@ -1257,14 +1836,77 @@ export default function App() {
     setLastPullDelta(null);
 
     // CRITICAL: ropePosition remains untouched! The rope gauge stays exactly where it was!
+    randomizeHolidayAvatars();
     setCountdownValue(5);
     setGameState('countdown');
-  }, [currentLevel.masterWord, levelIndex, levelSequence.length, generateLevelSequence, addDebugLog]);
+  }, [currentLevel.masterWord, levelIndex, levelSequence.length, generateLevelSequence, addDebugLog, randomizeHolidayAvatars]);
+
+  const nextHolidayRound = useCallback(() => {
+    const lastWord = currentLevel.masterWord;
+    setPlayedMasterWords(prev => [...prev, lastWord]);
+
+    // Capture each team's MVP from the finished round so they become active (and can use !snow) from round 2+
+    const allMemberStats = Object.values(teamPlayerStatsRef.current || {}) as TeamMemberStat[];
+    const sortedCh = allMemberStats
+      .filter(p => p.team === 'blue' && p.points > 0)
+      .sort((a, b) => b.points - a.points || b.wordsFound - a.wordsFound);
+    const sortedGr = allMemberStats
+      .filter(p => p.team === 'red' && p.points > 0)
+      .sort((a, b) => b.points - a.points || b.wordsFound - a.wordsFound);
+    const nextMvps = {
+      children: sortedCh[0]?.username || null,
+      grinch: sortedGr[0]?.username || null
+    };
+    holidayRoundMvpsRef.current = nextMvps;
+    setHolidayRoundMvps(nextMvps);
+
+    const nextIdx = levelIndex + 1 >= levelSequence.length ? 0 : levelIndex + 1;
+    if (nextIdx === 0) {
+      setLevelSequence(generateLevelSequence());
+    }
+    setLevelIndex(nextIdx);
+    setTeamRound(prev => prev + 1);
+
+    processedWordsInRoundRef.current.clear();
+    awardProcessedRef.current = false;
+    setShowRoundWords(false);
+    setFoundWords([]);
+    lettersPoolRef.current = [];
+    setHints({});
+    setFrozenWords({});
+    setActiveParasites({});
+    setActiveAdrenaline(null);
+    setActiveHolidayPresents([]);
+    activeHolidayPresentsRef.current = [];
+    setHolidayCoalWord(null);
+    holidayCoalWordRef.current = null;
+    holidayCoalRoundRef.current = -1;
+    setActiveSnowflakes([]);
+    activeSnowflakesRef.current = [];
+    nextSnowflakeSpawnAtRef.current = 0;
+    setHolidaySnowFrozenWords([]);
+    holidaySnowFrozenWordsRef.current = [];
+    setHolidaySnowNotice(null);
+    holidaySnowNoticeRef.current = null;
+    matchEndingRef.current = false;
+    holidayWinnerRef.current = null;
+    setHolidayWinner(null);
+    setHolidayLastEvent(null);
+    setBlockedPlayer(null);
+    setLastActionTime(Date.now());
+    setTimeLeft(INITIAL_TIME);
+
+    // Keep holidayPresents, holidayTracks, pendingHolidayPresents, holidaySnowflakes, and holidaySnowballs intact across rounds!
+    randomizeHolidayAvatars();
+    setCountdownValue(5);
+    setGameState('countdown');
+  }, [currentLevel.masterWord, levelIndex, levelSequence.length, generateLevelSequence, randomizeHolidayAvatars]);
 
   const triggerConfetti = (isLevelFinish = false) => {
+    const holidayColors = ['#DC2626', '#16A34A', '#FFFFFF', '#FACC15'];
     if (isLevelFinish) {
       const end = Date.now() + 3000;
-      const colors = ['#E63946', '#ffffff', '#1A1A1F'];
+      const colors = isHolidayActiveRef.current ? holidayColors : ['#E63946', '#ffffff', '#1A1A1F'];
 
       (function frame() {
         confetti({
@@ -1291,7 +1933,7 @@ export default function App() {
         particleCount: 100,
         spread: 70,
         origin: { y: 0.6 },
-        colors: ['#E63946', '#ffffff']
+        colors: isHolidayActiveRef.current ? holidayColors : ['#E63946', '#ffffff']
       });
     }
   };
@@ -1302,9 +1944,9 @@ export default function App() {
     const rawTrimmed = message.trim();
     const lowerCmd = rawTrimmed.toLowerCase();
 
-    // Team Mode Lobby Commands (!join / !dolacz / !leave)
+    // Team & Holiday Lobby Commands (!join / !dolacz / !leave)
     if (lowerCmd === '!join' || lowerCmd === '!dolacz' || lowerCmd === '!dołącz') {
-      if (gameStateRef.current === 'lobby' && gameModeRef.current === 'teams') {
+      if (gameStateRef.current === 'lobby' && (gameModeRef.current === 'teams' || gameModeRef.current === 'holiday')) {
         setTeamLobbyPlayers(prev => {
           if (prev.some(p => p.toLowerCase() === userKey)) return prev;
           return [...prev, rawUser];
@@ -1315,7 +1957,7 @@ export default function App() {
     }
 
     if (lowerCmd === '!leave' || lowerCmd === '!opusc' || lowerCmd === '!opuść') {
-      if (gameStateRef.current === 'lobby' && gameModeRef.current === 'teams') {
+      if (gameStateRef.current === 'lobby' && (gameModeRef.current === 'teams' || gameModeRef.current === 'holiday')) {
         setTeamLobbyPlayers(prev => prev.filter(p => p.toLowerCase() !== userKey));
         setBlueTeam(prev => prev.filter(p => p.toLowerCase() !== userKey));
         setRedTeam(prev => prev.filter(p => p.toLowerCase() !== userKey));
@@ -1334,7 +1976,8 @@ export default function App() {
 
     // Determine team affiliation
     let userTeam: 'blue' | 'red' | 'spectator' = 'spectator';
-    if (gameModeRef.current === 'teams') {
+    const isTeamBasedMode = gameModeRef.current === 'teams' || gameModeRef.current === 'holiday';
+    if (isTeamBasedMode) {
       if (blueTeamRef.current.some(p => p.toLowerCase() === userKey)) {
         userTeam = 'blue';
       } else if (redTeamRef.current.some(p => p.toLowerCase() === userKey)) {
@@ -1347,10 +1990,14 @@ export default function App() {
       return;
     }
 
-    const color = customTags.color || (userTeam === 'blue' ? "#3b82f6" : userTeam === 'red' ? "#ef4444" : "#9146FF");
+    const color = customTags.color || (
+      gameModeRef.current === 'holiday'
+        ? (userTeam === 'blue' ? "#f87171" : userTeam === 'red' ? "#4ade80" : "#9146FF")
+        : (userTeam === 'blue' ? "#3b82f6" : userTeam === 'red' ? "#ef4444" : "#9146FF")
+    );
 
-    // In Team Mode, spectators can chat but cannot score/solve words
-    if (gameModeRef.current === 'teams' && gameStateRef.current === 'playing' && userTeam === 'spectator') {
+    // In Team & Holiday Mode, spectators can chat but cannot score/solve words
+    if (isTeamBasedMode && gameStateRef.current === 'playing' && userTeam === 'spectator') {
       const newMessage: ChatLog = {
         id: customTags.id || Math.random().toString(),
         username: rawUser,
@@ -1364,15 +2011,149 @@ export default function App() {
     }
 
     // Check if game or round is already locked / match won
-    const isGameplayLocked = awardProcessedRef.current || matchEndingRef.current || (gameModeRef.current === 'teams' && teamMatchWinnerRef.current !== null);
+    const isGameplayLocked = awardProcessedRef.current || matchEndingRef.current ||
+      (gameModeRef.current === 'teams' && teamMatchWinnerRef.current !== null) ||
+      (gameModeRef.current === 'holiday' && holidayWinnerRef.current !== null);
+
+    // Holiday 10-second Present Exclusivity & Whole-Round Snowball Freeze BEFORE marking message as correct
+    const userHolidayTeam: 'children' | 'grinch' | null = gameModeRef.current === 'holiday'
+      ? (userTeam === 'blue' ? 'children' : userTeam === 'red' ? 'grinch' : null)
+      : null;
+
+    // Handle !snow Command in Holiday Mode (previous round's MVP freezes the longest word for the whole round)
+    if (lowerCmd === '!snow' && gameModeRef.current === 'holiday' && gameStateRef.current === 'playing') {
+      const chatTeamCmd: ChatLog['team'] = userTeam === 'blue' ? 'children' : userTeam === 'red' ? 'grinch' : 'spectator';
+      setMessages((prev) => [...prev, {
+        id: customTags.id || Math.random().toString(),
+        username: rawUser,
+        message: message,
+        color: color,
+        isCorrect: false,
+        team: chatTeamCmd,
+      }].slice(-50));
+
+      if (isGameplayLocked || !userHolidayTeam) return;
+
+      const teamLabel = userHolidayTeam === 'children' ? 'DZIECI' : 'GRINCH';
+      const teamMvp = holidayRoundMvpsRef.current[userHolidayTeam];
+
+      if (!teamMvp) {
+        showHolidaySnowNotice(
+          teamRoundRef.current <= 1
+            ? '❄️ KOMENDA !snow DOSTĘPNA DOPIERO OD 2. RUNDY (BRAK MVP Z POPRZEDNIEJ RUNDY)!'
+            : `❄️ DRUŻYNA ${teamLabel} NIE MA MVP Z POPRZEDNIEJ RUNDY!`,
+          'warning',
+          5000
+        );
+        return;
+      }
+
+      if (teamMvp.toLowerCase() !== userKey) {
+        showHolidaySnowNotice(
+          `❄️ TYLKO MVP DRUŻYNY (${teamMvp}) MOŻE UŻYĆ !snow!`,
+          'warning',
+          4500
+        );
+        return;
+      }
+
+      if (holidaySnowballsRef.current[userHolidayTeam] < 1) {
+        showHolidaySnowNotice(
+          `❄️ [${teamLabel}] BRAK ŚNIEŻKI! ZEBRANO ${holidaySnowflakesRef.current[userHolidayTeam]}/${SNOWFLAKES_PER_SNOWBALL} PŁATKÓW ŚNIEGU.`,
+          'warning',
+          5000
+        );
+        return;
+      }
+
+      const longestWord = possibleAnswersRef.current.includes(currentLevelRef.current.masterWord)
+        ? currentLevelRef.current.masterWord
+        : possibleAnswersRef.current[0];
+
+      if (!longestWord) return;
+
+      if (processedWordsInRoundRef.current.has(longestWord)) {
+        showHolidaySnowNotice(
+          `⚠️ NIE MOŻNA ZAMROZIĆ — NAJDŁUŻSZE SŁOWO ("${longestWord}") ZOSTAŁO JUŻ ODGADNIĘTE!`,
+          'warning',
+          6000
+        );
+        showFeedback(`⚠️ SŁOWO "${longestWord}" JUŻ ODGADNIĘTE — ŚNIEŻKA ZOSTAJE!`, "hazard");
+        return;
+      }
+
+      if (holidaySnowFrozenWordsRef.current.includes(longestWord)) {
+        showHolidaySnowNotice(
+          `❄️ NAJDŁUŻSZE SŁOWO JEST JUŻ ZAMROŻONE NA CAŁĄ RUNDĘ!`,
+          'freeze',
+          4500
+        );
+        return;
+      }
+
+      // Consume 1 snowball and freeze the longest word for both teams for the entire round
+      const nextSnowballs = {
+        ...holidaySnowballsRef.current,
+        [userHolidayTeam]: holidaySnowballsRef.current[userHolidayTeam] - 1
+      };
+      holidaySnowballsRef.current = nextSnowballs;
+      setHolidaySnowballs(nextSnowballs);
+
+      const nextFrozen = [...holidaySnowFrozenWordsRef.current, longestWord];
+      holidaySnowFrozenWordsRef.current = nextFrozen;
+      setHolidaySnowFrozenWords(nextFrozen);
+
+      // Remove any active snowflake on the frozen word
+      if (activeSnowflakesRef.current.some(sf => sf.word === longestWord)) {
+        const remainingSf = activeSnowflakesRef.current.filter(sf => sf.word !== longestWord);
+        activeSnowflakesRef.current = remainingSf;
+        setActiveSnowflakes(remainingSf);
+        if (remainingSf.length === 0) {
+          nextSnowflakeSpawnAtRef.current = Date.now() + 2500 + Math.random() * 5000;
+        }
+      }
+
+      triggerSnowGust(3500);
+      showHolidaySnowNotice(
+        `❄️ [${teamLabel}] MVP ${rawUser} RZUCIŁ ŚNIEŻKĄ! NAJDŁUŻSZE SŁOWO (${longestWord.length} LIT.) ZAMROŻONE NA CAŁĄ RUNDĘ!`,
+        'freeze',
+        6000
+      );
+      showFeedback(`❄️ ${rawUser} ZAMROZIŁ NAJDŁUŻSZE SŁOWO NA CAŁĄ RUNDĘ!`, "freeze", 'BONUS_FREEZE');
+      return;
+    }
+
+    let blockedByPresentOwner: { ownerTeam: 'children' | 'grinch'; secondsLeft: number } | null = null;
+    if (gameModeRef.current === 'holiday' && gameStateRef.current === 'playing' && !isGameplayLocked && guess.length >= 3) {
+      const matchingPresent = activeHolidayPresentsRef.current.find(p => p.word === guess);
+      if (matchingPresent && Date.now() < matchingPresent.exclusiveUntil && matchingPresent.ownerTeam !== userHolidayTeam) {
+        blockedByPresentOwner = {
+          ownerTeam: matchingPresent.ownerTeam,
+          secondsLeft: Math.max(1, Math.ceil((matchingPresent.exclusiveUntil - Date.now()) / 1000))
+        };
+      }
+    }
+
+    const blockedByHolidaySnow =
+      gameModeRef.current === 'holiday' &&
+      gameStateRef.current === 'playing' &&
+      !isGameplayLocked &&
+      guess.length >= 3 &&
+      holidaySnowFrozenWordsRef.current.includes(guess);
 
     // Check if correct before adding to log
     let isCorrectMessage = false;
-    if (gameStateRef.current === 'playing' && !isGameplayLocked && guess.length >= 3) {
+    if (gameStateRef.current === 'playing' && !isGameplayLocked && !blockedByPresentOwner && !blockedByHolidaySnow && guess.length >= 3) {
       if (!processedWordsInRoundRef.current.has(guess) && possibleAnswersRef.current.includes(guess)) {
         isCorrectMessage = true;
       }
     }
+
+    const chatTeam: ChatLog['team'] = gameModeRef.current === 'holiday'
+      ? (userTeam === 'blue' ? 'children' : userTeam === 'red' ? 'grinch' : 'spectator')
+      : gameModeRef.current === 'teams'
+        ? userTeam
+        : undefined;
 
     // Add to chat log
     const newMessage: ChatLog = {
@@ -1381,7 +2162,7 @@ export default function App() {
       message: message,
       color: color,
       isCorrect: isCorrectMessage,
-      team: gameModeRef.current === 'teams' ? userTeam : undefined,
+      team: chatTeam,
     };
     setMessages((prev) => [...prev, newMessage].slice(-50));
     
@@ -1389,9 +2170,21 @@ export default function App() {
       if (isGameplayLocked) return;
       if (guess.length < 3) return;
 
-      // Check if word is frozen
+      if (blockedByHolidaySnow) {
+        showHolidaySnowNotice(`❄️ ${rawUser}: TO SŁOWO JEST ZAMROŻONE ŚNIEŻKĄ NA CAŁĄ RUNDĘ!`, 'freeze', 3500);
+        showFeedback(`❄️ SŁOWO ZAMROŻONE NA CAŁĄ RUNDĘ!`, "freeze", 'HAZARD_STUN');
+        return;
+      }
+
+      if (blockedByPresentOwner) {
+        const ownerName = blockedByPresentOwner.ownerTeam === 'children' ? 'DZIECI' : 'GRINCHA';
+        showFeedback(`🎁 ${rawUser}: PREZENT "${guess}" CHRONIONY! TYLKO ${ownerName} (${blockedByPresentOwner.secondsLeft}s)!`, "hazard");
+        return;
+      }
+
+      // Check if word is frozen (classic/team only)
       const frostExpiry = frozenWordsRef.current[guess];
-      if (frostExpiry && Date.now() < frostExpiry) {
+      if (gameModeRef.current !== 'holiday' && frostExpiry && Date.now() < frostExpiry) {
         showFeedback(`${rawUser}: SŁOWO "${guess}" JEST ZAMROŻONE! ❄️`, "hazard", 'HAZARD_STUN');
         return;
       }
@@ -1408,21 +2201,23 @@ export default function App() {
         setLastActionTime(Date.now());
         
         const isMaster = guess === currentLevelRef.current.masterWord;
-        let specialType = specialWordsRef.current[guess];
+        const isHolidayCoal = gameModeRef.current === 'holiday' && holidayCoalWordRef.current === guess;
+        let specialType: SpecialWordType = gameModeRef.current === 'holiday' ? null : specialWordsRef.current[guess];
         
-        // Mystery Resolution
+        // Mystery Resolution (disabled in Holiday mode)
         let mysteryResolvedType: SpecialWordType = null;
-        if (specialType === 'MYSTERY') {
+        if (gameModeRef.current !== 'holiday' && specialType === 'MYSTERY') {
           const allTypes: SpecialWordType[] = ['FREEZE', 'GOLD', 'TIME', 'SCANNER', 'STORM', 'DARKNESS', 'TRAP', 'LEADER_BLOCK', 'FROST_BITE', 'PARASITE'];
           mysteryResolvedType = allTypes[Math.floor(Math.random() * allTypes.length)];
           specialType = mysteryResolvedType;
           showFeedback(`${rawUser}: NIESPODZIANKA! 🎁`, "success", 'BONUS_MYSTERY');
         }
 
-        let pointsToAdd = specialType === 'GOLD' ? guess.length + 10 : guess.length;
+        let pointsToAdd = isHolidayCoal ? 0 : specialType === 'GOLD' ? guess.length + 10 : guess.length;
         
         // Helper to check and consume shield
         const hasShield = (user: string) => {
+          if (gameModeRef.current === 'holiday') return false;
           const shields = sessionShieldsRef.current[user] || 0;
           if (shields > 0) {
             setSessionShields(prev => ({ ...prev, [user]: shields - 1 }));
@@ -1542,6 +2337,7 @@ export default function App() {
         
         // 1. Update global stats (Atomic Functional Update)
         setGlobalStats(prev => {
+          const seasonId = getHolidaySeasonId();
           const userData = prev[userKey] || { 
              displayName: rawUser, 
              points: 0, 
@@ -1555,8 +2351,12 @@ export default function App() {
              totalShields: 0,
              teamMvp: 0,
              blueTeamMvp: 0,
-             redTeamMvp: 0
+             redTeamMvp: 0,
+             holidayPoints: 0,
+             holidaySeasonKey: seasonId
           };
+
+          const existingHolidayPoints = userData.holidaySeasonKey === seasonId ? (userData.holidayPoints || 0) : 0;
           
           const next = {
             ...prev,
@@ -1565,10 +2365,16 @@ export default function App() {
               displayName: rawUser,
               points: (userData.points || 0) + pointsToAdd,
               masterWordWins: isMaster ? (userData.masterWordWins || 0) + 1 : (userData.masterWordWins || 0),
-              maxLevelReached: gameModeRef.current === 'teams'
-                ? (userData.maxLevelReached || 0)
-                : Math.max(userData.maxLevelReached || 0, levelIndexRef.current + 1),
-              totalShields: specialType === 'SHIELD' ? (userData.totalShields || 0) + 1 : (userData.totalShields || 0)
+              maxLevelReached: gameModeRef.current === 'solo'
+                ? Math.max(userData.maxLevelReached || 0, levelIndexRef.current + 1)
+                : (userData.maxLevelReached || 0),
+              totalShields: specialType === 'SHIELD' ? (userData.totalShields || 0) + 1 : (userData.totalShields || 0),
+              ...(isHolidayActiveRef.current && gameModeRef.current === 'holiday'
+                ? {
+                    holidayPoints: existingHolidayPoints + pointsToAdd,
+                    holidaySeasonKey: seasonId
+                  }
+                : {})
             }
           };
           saveStats(next);
@@ -1576,7 +2382,9 @@ export default function App() {
         });
 
         // 2. UI Feedback
-        if (isMaster) {
+        if (isHolidayCoal) {
+          // Handled inside Holiday Mode block with coal trap feedback & sound
+        } else if (isMaster) {
           triggerConfetti();
           showFeedback(`${rawUser} ODKRYŁ HASŁO GŁÓWNE!`, "success", 'MASTER_WORD_CORRECT');
         } else if (specialType === 'FREEZE') {
@@ -1608,7 +2416,7 @@ export default function App() {
 
         // 4. Update round words
         const wordTeam = (userTeam === 'blue' || userTeam === 'red') ? userTeam : undefined;
-        setFoundWords(prev => [...prev, { word: guess, user: rawUser, points: pointsToAdd, team: wordTeam }]);
+        setFoundWords(prev => [...prev, { word: guess, user: rawUser, points: pointsToAdd, team: wordTeam, isCoal: isHolidayCoal }]);
 
         // 5. Team Mode (Tug-of-War & Team Streaks)
         if (gameModeRef.current === 'teams') {
@@ -1772,9 +2580,262 @@ export default function App() {
             }
           }
         }
+
+        // 6. Holiday Mode (Dzieci vs Grinch - Mikołaj po środku)
+        if (gameModeRef.current === 'holiday') {
+          const scoringTeam = userTeam as 'blue' | 'red';
+          const scoringHolidayTeam: 'children' | 'grinch' = scoringTeam === 'blue' ? 'children' : 'grinch';
+          const teamLabel = scoringHolidayTeam === 'children' ? 'DZIECI' : 'GRINCH';
+
+          setTeamPlayerStats(prev => {
+            const cur = prev[userKey] || { username: rawUser, team: scoringTeam, points: 0, wordsFound: 0 };
+            return {
+              ...prev,
+              [userKey]: {
+                ...cur,
+                points: cur.points + pointsToAdd,
+                wordsFound: cur.wordsFound + 1
+              }
+            };
+          });
+
+          setTeamScores(prev => ({
+            ...prev,
+            [scoringTeam]: prev[scoringTeam] + pointsToAdd
+          }));
+
+          // Collect Snowflake if active on the solved word (can be on regular word, Coal, or Present!)
+          if (activeSnowflakesRef.current.some(sf => sf.word === guess)) {
+            const remainingSf = activeSnowflakesRef.current.filter(sf => sf.word !== guess);
+            activeSnowflakesRef.current = remainingSf;
+            setActiveSnowflakes(remainingSf);
+            if (remainingSf.length === 0) {
+              nextSnowflakeSpawnAtRef.current = Date.now() + 2200 + Math.random() * 5000;
+            }
+
+            const totalFlakes = holidaySnowflakesRef.current[scoringHolidayTeam] + 1;
+            const craftedBalls = Math.floor(totalFlakes / SNOWFLAKES_PER_SNOWBALL);
+            const leftoverFlakes = totalFlakes % SNOWFLAKES_PER_SNOWBALL;
+
+            const nextFlakes = {
+              ...holidaySnowflakesRef.current,
+              [scoringHolidayTeam]: leftoverFlakes
+            };
+            holidaySnowflakesRef.current = nextFlakes;
+            setHolidaySnowflakes(nextFlakes);
+
+            if (craftedBalls > 0) {
+              const nextBalls = {
+                ...holidaySnowballsRef.current,
+                [scoringHolidayTeam]: holidaySnowballsRef.current[scoringHolidayTeam] + craftedBalls
+              };
+              holidaySnowballsRef.current = nextBalls;
+              setHolidaySnowballs(nextBalls);
+
+              const curTeamMvp = holidayRoundMvpsRef.current[scoringHolidayTeam];
+              const mvpHint = curTeamMvp ? `MVP ${curTeamMvp} MOŻE UŻYĆ !snow` : 'DO UŻYCIA PRZEZ MVP OD 2. RUNDY';
+              showHolidaySnowNotice(
+                `⚪ [${teamLabel}] ${rawUser} ZEBRAŁ 4. PŁATEK I ULEPIŁ ŚNIEŻKĘ! (${mvpHint})`,
+                'freeze',
+                6000
+              );
+              playSound(AUDIO_PATHS.BONUS_SHIELD, 0.9);
+            } else {
+              showHolidaySnowNotice(
+                `❄️ [${teamLabel}] ${rawUser} ZŁAPAŁ PŁATEK ŚNIEGU! (${leftoverFlakes}/${SNOWFLAKES_PER_SNOWBALL})`,
+                'info',
+                3800
+              );
+            }
+          }
+
+          // Check if the solved word held an active Present
+          const presentHitIdx = activeHolidayPresentsRef.current.findIndex(p => p.word === guess);
+          let wasPresentHit = false;
+          if (presentHitIdx !== -1) {
+            wasPresentHit = true;
+            const remainingPresents = activeHolidayPresentsRef.current.filter(p => p.word !== guess);
+            activeHolidayPresentsRef.current = remainingPresents;
+            setActiveHolidayPresents(remainingPresents);
+
+            const nextPresents = {
+              ...holidayPresentsRef.current,
+              [scoringHolidayTeam]: holidayPresentsRef.current[scoringHolidayTeam] + 1
+            };
+            holidayPresentsRef.current = nextPresents;
+            setHolidayPresents(nextPresents);
+            triggerCompanionReaction(scoringHolidayTeam, 'present', rawUser);
+
+            const collected = nextPresents[scoringHolidayTeam];
+            if (collected >= HOLIDAY_PRESENT_TARGET) {
+              holidayWinnerRef.current = scoringHolidayTeam;
+              matchEndingRef.current = true;
+              setHolidayWinner(scoringHolidayTeam);
+              setHolidayLastEvent({ team: scoringHolidayTeam, amount: guess.length, word: guess, user: rawUser, wasPresent: true });
+              showFeedback(
+                scoringHolidayTeam === 'children'
+                  ? `🎄 DZIECI URATOWAŁY ŚWIĘTA! (10 / 10 PREZENTÓW!) 🎁`
+                  : `💚 GRINCH PRZEJĄŁ ŚWIĘTA! (10 / 10 PREZENTÓW!) 😈`,
+                "success"
+              );
+              triggerConfetti(true);
+              setTimeout(() => {
+                processRoundResults(true);
+              }, 1200);
+              return;
+            } else {
+              triggerConfetti();
+              showFeedback(`🎁 [${teamLabel}] ${rawUser} ZDOBYWA PREZENT ("${guess}")! (${collected}/10) 🎁`, "success");
+            }
+          }
+
+          // Handle Coal (Węgiel) hit: subtracts word length from team's rope (clamped at 0; 0 takes nothing)
+          if (isHolidayCoal) {
+            holidayCoalWordRef.current = null;
+            setHolidayCoalWord(null);
+
+            const penaltyAmount = Math.round(guess.length * SANTA_TRACK_MULTIPLIER * 100) / 100;
+            const curTracks = holidayTracksRef.current;
+            const prevTrack = curTracks[scoringHolidayTeam];
+            const nextTeamTrack = Math.round(Math.max(0, prevTrack - penaltyAmount) * 100) / 100;
+            const actualLost = Math.round((prevTrack - nextTeamTrack) * 100) / 100;
+
+            const nextTracks = {
+              ...curTracks,
+              [scoringHolidayTeam]: nextTeamTrack
+            };
+            holidayTracksRef.current = nextTracks;
+            setHolidayTracks(nextTracks);
+            triggerCompanionReaction(scoringHolidayTeam, 'coal', rawUser);
+
+            if (prevTrack === 0) {
+              showFeedback(
+                `🪨 [${teamLabel}] ${rawUser} TRAFIŁ WĘGIEL ("${guess}")! LINA JUŻ NA 0 — NIC NIE TRACICIE!`,
+                "hazard",
+                'HAZARD_TRAP'
+              );
+            } else {
+              showFeedback(
+                `🪨 [${teamLabel}] ${rawUser} TRAFIŁ WĘGIEL ("${guess}")! -${actualLost} PKT NA LINIE (${nextTeamTrack}/${SANTA_TRACK_THRESHOLD})`,
+                "hazard",
+                'HAZARD_TRAP'
+              );
+            }
+
+            setHolidayLastEvent({
+              team: scoringHolidayTeam,
+              amount: actualLost,
+              word: guess,
+              user: rawUser,
+              isCoal: true
+            });
+          } else {
+            // Advance ONLY the scoring team's independent rope from Santa (0 -> SANTA_TRACK_THRESHOLD)
+            const pullAmount = Math.round(guess.length * SANTA_TRACK_MULTIPLIER * 100) / 100;
+            const curTracks = holidayTracksRef.current;
+            const rawNextTeamTrack = Math.round((curTracks[scoringHolidayTeam] + pullAmount) * 100) / 100;
+            let wasQueuedForNextRound = false;
+
+            if (rawNextTeamTrack >= SANTA_TRACK_THRESHOLD) {
+              // Team rope reached the edge! Reset ONLY this team's rope to 0 (Santa)
+              const nextTracks = {
+                ...curTracks,
+                [scoringHolidayTeam]: 0
+              };
+              holidayTracksRef.current = nextTracks;
+              setHolidayTracks(nextTracks);
+
+              // Only pick a word that is unguessed, has no active Present, is NOT Coal, AND is NOT frozen by !snow
+              const existingPresentWords = new Set(activeHolidayPresentsRef.current.map(p => p.word));
+              const freePool = possibleAnswersRef.current.filter(
+                w =>
+                  !processedWordsInRoundRef.current.has(w) &&
+                  !existingPresentWords.has(w) &&
+                  w !== holidayCoalWordRef.current &&
+                  !holidaySnowFrozenWordsRef.current.includes(w)
+              );
+
+              if (freePool.length > 0) {
+                const targetWord = freePool[Math.floor(Math.random() * freePool.length)];
+                const now = Date.now();
+                const newPresent: ActiveHolidayPresent = {
+                  word: targetWord,
+                  ownerTeam: scoringHolidayTeam,
+                  spawnedAt: now,
+                  exclusiveUntil: now + HOLIDAY_EXCLUSIVE_MS,
+                  unlockedAnnounced: false
+                };
+
+                const updatedPresentsList = [
+                  ...activeHolidayPresentsRef.current,
+                  newPresent
+                ];
+                activeHolidayPresentsRef.current = updatedPresentsList;
+                setActiveHolidayPresents(updatedPresentsList);
+                setHolidayNow(now);
+
+                // Reveal 50% of letters on targetWord
+                setHints(prev => {
+                  const existing = prev[targetWord] || [];
+                  const desiredCount = Math.min(targetWord.length - 1, Math.ceil(targetWord.length * 0.5));
+                  const nextRevealed = [...existing];
+                  const remainingIndices = Array.from({ length: targetWord.length }, (_, i) => i)
+                    .filter(i => !nextRevealed.includes(i))
+                    .sort(() => Math.random() - 0.5);
+
+                  while (nextRevealed.length < desiredCount && remainingIndices.length > 0) {
+                    const idxToReveal = remainingIndices.pop();
+                    if (idxToReveal !== undefined) nextRevealed.push(idxToReveal);
+                  }
+
+                  return {
+                    ...prev,
+                    [targetWord]: nextRevealed.sort((a, b) => a - b)
+                  };
+                });
+
+                showFeedback(
+                  `🎅 MIKOŁAJ RZUCIŁ PREZENT DLA ${teamLabel} NA "${targetWord}"! TYLKO ${teamLabel} PRZEZ 10s (50% LITER)! 🎁`,
+                  scoringHolidayTeam === 'children' ? "success" : "freeze"
+                );
+              } else {
+                // No free unguessed non-coal word left on this board -> queue Present for next round!
+                wasQueuedForNextRound = true;
+                const nextQueue = [...pendingHolidayPresentsRef.current, scoringHolidayTeam];
+                pendingHolidayPresentsRef.current = nextQueue;
+                setPendingHolidayPresents(nextQueue);
+                if (!wasPresentHit) {
+                  showFeedback(
+                    `🎁 [${teamLabel}] LINA NA MAKSA! BRAK WOLNEGO POLA — PREZENT PRZECHODZI NA NASTĘPNĄ RUNDĘ (10s + 50% LITER)!`,
+                    "freeze"
+                  );
+                }
+              }
+            } else {
+              const nextTracks = {
+                ...curTracks,
+                [scoringHolidayTeam]: rawNextTeamTrack
+              };
+              holidayTracksRef.current = nextTracks;
+              setHolidayTracks(nextTracks);
+              if (!wasPresentHit) {
+                showFeedback(`[${teamLabel}] ${rawUser}: +${pullAmount} NA LINIE (${rawNextTeamTrack}/${SANTA_TRACK_THRESHOLD})`, "success");
+              }
+            }
+
+            setHolidayLastEvent({
+              team: scoringHolidayTeam,
+              amount: pullAmount,
+              word: guess,
+              user: rawUser,
+              wasPresent: wasPresentHit,
+              queuedPresent: wasQueuedForNextRound
+            });
+          }
+        }
       }
     }
-  }, [addDebugLog, processRoundResults, showFeedback, shuffleLetters, triggerConfetti]);
+  }, [addDebugLog, playSound, processRoundResults, showFeedback, showHolidaySnowNotice, shuffleLetters, triggerConfetti]);
 
   const processIncomingChatMessageRef = useRef(processIncomingChatMessage);
   useEffect(() => {
@@ -1955,10 +3016,76 @@ export default function App() {
     matchEndingRef.current = false;
     teamMatchWinnerRef.current = null;
     teamWinReasonRef.current = null;
+    setHolidayTreeStage(0);
+    setHolidayCompanionReaction(null);
+    randomizeHolidayAvatars('teams');
     setTimeLeft(INITIAL_TIME);
     setCountdownValue(5);
     setGameState('countdown');
-  }, [blueTeam.length, redTeam.length, generateLevelSequence, addDebugLog, isConnected, activeChannel, showFeedback]);
+  }, [blueTeam.length, redTeam.length, generateLevelSequence, addDebugLog, isConnected, activeChannel, showFeedback, randomizeHolidayAvatars]);
+
+  const startHolidayGame = useCallback(() => {
+    if (!isConnected) {
+      showFeedback("NAJPIERW POŁĄCZ BOTA Z KONTEM TWITCH!", "error");
+      addDebugLog("Holiday game start blocked: Twitch disconnected", { channel: activeChannel });
+      return;
+    }
+    addDebugLog("Starting Holiday Session (Dzieci vs Grinch)", { children: blueTeam.length, grinch: redTeam.length });
+    setLevelSequence(generateLevelSequence());
+    setLevelIndex(0);
+    setFoundWords([]);
+    setSessionScores({});
+    awardProcessedRef.current = false;
+    sessionAwardedRef.current = false;
+    lettersPoolRef.current = [];
+    setBlockedPlayer(null);
+    currentSessionIdRef.current = Math.random().toString(36).substring(7);
+    lastProcessedLevelRef.current = -1;
+    processedWordsInRoundRef.current.clear();
+    setTeamRound(1);
+    setTeamScores({ blue: 0, red: 0 });
+    setTeamPlayerStats({});
+    setHints({});
+    setFrozenWords({});
+    setActiveParasites({});
+    setActiveAdrenaline(null);
+    setHolidayTracks({ children: 0, grinch: 0 });
+    holidayTracksRef.current = { children: 0, grinch: 0 };
+    setHolidayPresents({ children: 0, grinch: 0 });
+    holidayPresentsRef.current = { children: 0, grinch: 0 };
+    setActiveHolidayPresents([]);
+    activeHolidayPresentsRef.current = [];
+    setPendingHolidayPresents([]);
+    pendingHolidayPresentsRef.current = [];
+    setHolidayCoalWord(null);
+    holidayCoalWordRef.current = null;
+    holidayCoalRoundRef.current = -1;
+    setHolidayWinner(null);
+    holidayWinnerRef.current = null;
+    setHolidayLastEvent(null);
+    setHolidaySnowflakes({ children: 0, grinch: 0 });
+    holidaySnowflakesRef.current = { children: 0, grinch: 0 };
+    setHolidaySnowballs({ children: 0, grinch: 0 });
+    holidaySnowballsRef.current = { children: 0, grinch: 0 };
+    setActiveSnowflakes([]);
+    activeSnowflakesRef.current = [];
+    nextSnowflakeSpawnAtRef.current = 0;
+    setHolidaySnowFrozenWords([]);
+    holidaySnowFrozenWordsRef.current = [];
+    setHolidayRoundMvps({ children: null, grinch: null });
+    holidayRoundMvpsRef.current = { children: null, grinch: null };
+    setHolidaySnowNotice(null);
+    holidaySnowNoticeRef.current = null;
+    matchEndingRef.current = false;
+    teamMatchWinnerRef.current = null;
+    teamWinReasonRef.current = null;
+    setHolidayTreeStage(0);
+    setHolidayCompanionReaction(null);
+    randomizeHolidayAvatars('holiday');
+    setTimeLeft(INITIAL_TIME);
+    setCountdownValue(5);
+    setGameState('countdown');
+  }, [blueTeam.length, redTeam.length, generateLevelSequence, addDebugLog, isConnected, activeChannel, showFeedback, randomizeHolidayAvatars]);
 
   const getPlayerTeam = useCallback((username: string): 'blue' | 'red' | 'spectator' => {
     const u = username.toLowerCase();
@@ -1978,6 +3105,9 @@ export default function App() {
     currentSessionIdRef.current = Math.random().toString(36).substring(7);
     lastProcessedLevelRef.current = -1;
     processedWordsInRoundRef.current.clear();
+    setHolidayTreeStage(0);
+    setHolidayCompanionReaction(null);
+    randomizeHolidayAvatars('solo', true);
     setCountdownValue(5);
     setGameState('countdown');
   };
@@ -1992,8 +3122,12 @@ export default function App() {
       const top = sorted[0];
       // Only return if they have more than the min threshold to be a leader
       // Also ensure the userKey is in the correct casing (lowercase for mapping)
-      return (top && (sortFn(top, ['', { points: 0, wins: 0, roundWins: 0, gameWins: 0, masterWordWins: 0, currentStreak: 0, maxStreak: 0, maxLevelReached: 0, displayName: '' }] as [string, UserStats]) < 0)) ? top[0].toLowerCase() : null;
+      return (top && (sortFn(top, ['', { points: 0, wins: 0, roundWins: 0, gameWins: 0, masterWordWins: 0, currentStreak: 0, maxStreak: 0, maxLevelReached: 0, totalShields: 0, teamMvp: 0, holidayPoints: 0, displayName: '' }] as [string, UserStats]) < 0)) ? top[0].toLowerCase() : null;
     };
+
+    const holidaySorted = statsEntries
+      .filter(([_, u]) => u.holidaySeasonKey === currentHolidaySeasonId && (u.holidayPoints || 0) > 0)
+      .sort((a, b) => (b[1].holidayPoints || 0) - (a[1].holidayPoints || 0) || b[1].points - a[1].points);
 
     return {
       points: getTop((a, b) => b[1].points - a[1].points),
@@ -2001,14 +3135,18 @@ export default function App() {
       gameWins: getTop((a, b) => (b[1].gameWins || 0) - (a[1].gameWins || 0)),
       master: getTop((a, b) => (b[1].masterWordWins || 0) - (a[1].masterWordWins || 0)),
       streak: getTop((a, b) => (b[1].maxStreak || 0) - (a[1].maxStreak || 0)),
-      teamMvp: getTop((a, b) => (b[1].teamMvp || 0) - (a[1].teamMvp || 0))
+      teamMvp: getTop((a, b) => (b[1].teamMvp || 0) - (a[1].teamMvp || 0)),
+      holiday: holidaySorted[0] ? holidaySorted[0][0].toLowerCase() : null
     };
-  }, [globalStats]);
+  }, [globalStats, currentHolidaySeasonId]);
 
   const UserBadges = ({ username, size = "w-3 h-3" }: { username: string, size?: string }) => {
     const userKey = username.toLowerCase();
-    const badgesData = [];
+    const badgesData: Array<{ icon?: any; customSantaHat?: boolean; color: string; label: string }> = [];
     
+    if (isHolidayActive && leaders.holiday === userKey) {
+      badgesData.push({ customSantaHat: true, color: "text-red-500", label: "KRÓL ŚWIĄT #1 (CZAPKA MIKOŁAJA)" });
+    }
     if (leaders.points === userKey) badgesData.push({ icon: Trophy, color: "text-yellow-500", label: "LIDER PUNKTÓW" });
     if (leaders.roundWins === userKey) badgesData.push({ icon: Trophy, color: "text-green-400", label: "LIDER WYGRANYCH RUND" });
     if (leaders.gameWins === userKey) badgesData.push({ icon: Trophy, color: "text-blue-400", label: "LIDER WYGRANYCH SESJI" });
@@ -2022,7 +3160,11 @@ export default function App() {
       <div className="inline-flex items-center gap-0.5 mr-1.5 h-full">
         {badgesData.map((b, i) => (
           <div key={i} className="relative group/badge flex items-center">
-            <b.icon className={`${size} ${b.color} drop-shadow-[0_0_2px_rgba(0,0,0,0.5)] cursor-help`} />
+            {b.customSantaHat ? (
+              <SantaHatBadge className={`${size} drop-shadow-[0_0_4px_rgba(250,204,21,0.55)] cursor-help`} />
+            ) : (
+              <b.icon className={`${size} ${b.color} drop-shadow-[0_0_2px_rgba(0,0,0,0.5)] cursor-help`} />
+            )}
             
             {/* Badge Tooltip */}
             <div className="invisible group-hover/badge:visible absolute bottom-full left-1/2 -translate-x-1/2 mb-2 p-2 bg-black/95 border border-white/20 rounded-lg text-[8px] font-black text-white whitespace-nowrap z-[110] pointer-events-none opacity-0 group-hover/badge:opacity-100 transition-all shadow-2xl backdrop-blur-md">
@@ -2038,6 +3180,20 @@ export default function App() {
   // --- GLOBAL OVERLAYS ---
   const renderGlobalOverlays = () => (
     <>
+      {isHolidayActive && <HolidaySnowfall blizzardMode={blizzardMode} gustActive={gustActive} />}
+      {isHolidayActive && (gameState === 'playing' || gameState === 'countdown') && (
+        <HolidayGrowingTree
+          stage={effectiveTreeStage}
+          variant="background"
+          childAvatarIdx={holidayAvatarPair.childIdx}
+          grinchAvatarIdx={holidayAvatarPair.grinchIdx}
+          leftPlayerNick={holidayDisplayNicks.left}
+          rightPlayerNick={holidayDisplayNicks.right}
+          reaction={holidayCompanionReaction}
+        />
+      )}
+      {isHolidayActive && <HolidaySantaSleigh show={showSantaSleigh} />}
+      {isHolidayActive && <HolidayGarland />}
       {/* Changelog Modal */}
       <AnimatePresence>
         {showChangelog && (
@@ -2343,6 +3499,41 @@ export default function App() {
                           <div className="space-y-4">
                             <h3 className="text-xl font-black text-white italic tracking-tighter uppercase">DOSTĘP AUTORYZOWANY</h3>
                             <p className="text-[10px] font-bold text-green-400/60 uppercase tracking-widest">Narzędzia deweloperskie są teraz aktywne w rogu ekranu.</p>
+
+                            {/* Developer Override: Holiday Christmas Theme (6 Dec - 6 Jan) */}
+                            <div className="p-4 rounded-2xl bg-black/40 border border-white/10 text-left space-y-3">
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                  <div className={`p-2 rounded-xl border ${isHolidayActive ? 'bg-emerald-500/20 border-yellow-400/50 text-yellow-300' : 'bg-white/5 border-white/10 text-white/40'}`}>
+                                    <Snowflake className="w-5 h-5" />
+                                  </div>
+                                  <div>
+                                    <span className="text-xs font-black text-white uppercase tracking-wider block">
+                                      KLIMAT ŚWIĄTECZNY (6 XII – 6 I)
+                                    </span>
+                                    <span className="text-[9px] text-text-secondary uppercase block">
+                                      Data systemowa: {isHolidayDate ? 'W OKRESIE ŚWIĄTECZNYM ✅' : 'POZA TERMINEM (AUTO WYŁ.)'}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => setDevForceHolidayTheme(prev => !prev)}
+                                  className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer active:scale-95 ${
+                                    devForceHolidayTheme
+                                      ? 'bg-emerald-600 text-white border-yellow-400 shadow-[0_0_15px_rgba(250,204,21,0.35)]'
+                                      : 'bg-white/5 text-white/60 border-white/10 hover:bg-white/10 hover:text-white'
+                                  }`}
+                                >
+                                  {devForceHolidayTheme ? 'WYMUSZONY: WŁ' : 'WYMUSZONY: WYŁ'}
+                                </button>
+                              </div>
+                              <p className="text-[10px] text-white/40 leading-relaxed">
+                                Pozwala przetestować śnieg w tle oraz motyw kolorystyczny (czerwień, zieleń, biel, złoto) również poza okresem od 6 grudnia do 6 stycznia.
+                              </p>
+                            </div>
+
                             <p className="text-[9px] font-medium text-white/20 uppercase max-w-[200px] mx-auto italic">Aby edytować changelog, zmień zawartość pliku src/changelog.json</p>
                             <button 
                               onClick={() => setIsDevAuthorized(false)}
@@ -2423,10 +3614,18 @@ export default function App() {
                 <div className="flex items-center justify-between">
                   <div>
                     <h2 className="text-2xl md:text-3xl font-black italic tracking-tighter text-white leading-none mb-1">
-                      {helpTab === 'teams' ? 'INSTRUKCJA GRY DRUŻYNOWEJ' : 'INSTRUKCJA GRY KLASYCZNEJ'}
+                      {helpTab === 'teams'
+                        ? 'INSTRUKCJA GRY DRUŻYNOWEJ'
+                        : helpTab === 'holiday'
+                          ? 'INSTRUKCJA: DZIECI vs GRINCH'
+                          : 'INSTRUKCJA GRY KLASYCZNEJ'}
                     </h2>
                     <p className="text-[10px] font-black tracking-widest text-text-secondary uppercase opacity-60">
-                      {helpTab === 'teams' ? 'BITWA CZATU • PRZECIĄGANIE LINY • ZASADY & MVP' : 'ZASADY I BONUSY SPECJALNE (TRYB FFA)'}
+                      {helpTab === 'teams'
+                        ? 'BITWA CZATU • PRZECIĄGANIE LINY • ZASADY & MVP'
+                        : helpTab === 'holiday'
+                          ? 'TRYB ŚWIĄTECZNY • MIKOŁAJ PO ŚRODKU • CEL: 10 PREZENTÓW'
+                          : 'ZASADY I BONUSY SPECJALNE (TRYB FFA)'}
                     </p>
                   </div>
                   <button 
@@ -2438,7 +3637,7 @@ export default function App() {
                 </div>
 
                 {/* Tab Switcher */}
-                <div className="grid grid-cols-2 gap-2 bg-black/40 p-1.5 rounded-2xl border border-white/10">
+                <div className={`grid ${isHolidayActive ? 'grid-cols-3' : 'grid-cols-2'} gap-2 bg-black/40 p-1.5 rounded-2xl border border-white/10`}>
                   <button
                     onClick={() => setHelpTab('solo')}
                     className={`py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer ${
@@ -2447,8 +3646,8 @@ export default function App() {
                         : 'text-text-secondary hover:text-white hover:bg-white/5'
                     }`}
                   >
-                    <Trophy className="w-4 h-4" />
-                    <span>TRYB KLASYCZNY</span>
+                    <Trophy className="w-4 h-4 shrink-0" />
+                    <span>KLASYCZNY</span>
                   </button>
                   <button
                     onClick={() => setHelpTab('teams')}
@@ -2458,14 +3657,163 @@ export default function App() {
                         : 'text-text-secondary hover:text-white hover:bg-white/5'
                     }`}
                   >
-                    <Swords className="w-4 h-4 text-yellow-300" />
-                    <span>TRYB DRUŻYNOWY</span>
+                    <Swords className="w-4 h-4 text-yellow-300 shrink-0" />
+                    <span>DRUŻYNOWY</span>
                   </button>
+                  {isHolidayActive && (
+                    <button
+                      onClick={() => setHelpTab('holiday')}
+                      className={`py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                        helpTab === 'holiday'
+                          ? 'bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 text-white shadow-[0_0_15px_rgba(250,204,21,0.5)]'
+                          : 'text-yellow-300/80 hover:text-white hover:bg-emerald-950/60'
+                      }`}
+                    >
+                      <Gift className="w-4 h-4 text-yellow-200 shrink-0" />
+                      <span>DZIECI vs GRINCH</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
               <div className="flex-1 overflow-y-auto p-6 md:p-8 custom-scrollbar space-y-8">
-                {helpTab === 'teams' ? (
+                {helpTab === 'holiday' ? (
+                  <>
+                    {/* SECTION 1: DWIE NIEZALEŻNE LINY OD MIKOŁAJA */}
+                    <div className="space-y-4">
+                      <h3 className="text-xs font-black tracking-[0.3em] text-yellow-400 uppercase flex items-center gap-2">
+                        <Gift className="w-4 h-4 text-red-400" /> WYŚCIG PO PREZENTY (6 XII – 6 I)
+                      </h3>
+
+                      <div className="bg-black/40 border border-yellow-500/20 p-5 rounded-2xl flex flex-col gap-3">
+                        <div className="flex justify-between text-[10px] font-black tracking-wider uppercase">
+                          <span className="text-red-400 flex items-center gap-1">
+                            🎄 LINA DZIECI (0 → 15 PKT)
+                          </span>
+                          <span className="text-yellow-300 font-mono">🎅 MIKOŁAJ PO ŚRODKU</span>
+                          <span className="text-emerald-400 flex items-center gap-1">
+                            💚 LINA GRINCHA (0 → 15 PKT)
+                          </span>
+                        </div>
+                        <div className="relative h-4 bg-white/5 rounded-full overflow-hidden border border-white/10 flex items-center">
+                          <div className="w-1/2 h-full flex justify-end bg-black/40">
+                            <div className="w-2/3 h-full bg-gradient-to-l from-yellow-400 to-red-600" />
+                          </div>
+                          <div className="w-1/2 h-full flex justify-start bg-black/40">
+                            <div className="w-1/2 h-full bg-gradient-to-r from-lime-400 to-emerald-600" />
+                          </div>
+                          <div className="absolute left-1/2 top-0 bottom-0 w-1.5 bg-yellow-400 -translate-x-1/2 shadow-[0_0_8px_#facc15]" />
+                        </div>
+                        <p className="text-[11px] text-text-secondary leading-relaxed">
+                          Od <span className="text-yellow-300 font-bold">Świętego Mikołaja</span> po środku biegną <span className="text-white font-bold">dwie niezależne liny</span> – osobna dla Dzieci i osobna dla Grincha! Odgadnięcie słowa wydłuża wyłącznie linę Waszej drużyny (<span className="text-yellow-200 font-bold">długość słowa × 0.5</span>; przeciwnik nie cofa Waszego postępu).
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="bg-red-950/25 border border-red-500/30 p-4 rounded-2xl flex flex-col gap-1.5">
+                          <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-lg bg-red-600/30 border border-yellow-400/40 flex items-center justify-center text-yellow-300">
+                              <Gift className="w-4 h-4" />
+                            </div>
+                            <h4 className="text-xs font-black text-red-300 uppercase">RZUT PREZENTU + 50% LITER + 10s</h4>
+                          </div>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Gdy lina drużyny dobije do <span className="text-white font-bold">15 PKT</span>, wraca na <span className="text-white font-bold">0</span>, a Mikołaj rzuca <span className="text-yellow-300 font-bold">🎁 Prezent</span> na wolne hasło z <span className="text-white font-bold">50% odsłoniętych liter</span> i <span className="text-white font-bold">10s wyłączności</span> (potem otwarty dla obu drużyn)!
+                          </p>
+                        </div>
+
+                        <div className="bg-emerald-950/25 border border-emerald-500/30 p-4 rounded-2xl flex flex-col gap-1.5">
+                          <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-lg bg-emerald-600/30 border border-emerald-400/40 flex items-center justify-center text-emerald-300">
+                              <Lock className="w-4 h-4" />
+                            </div>
+                            <h4 className="text-xs font-black text-emerald-300 uppercase">BRAK WOLNEGO POLA = NASTĘPNA RUNDA</h4>
+                          </div>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Obie drużyny mogą zrespić swoje prezenty jednocześnie! Jeśli zostało tylko 1 wolne pole i szybsza drużyna je zajęła (lub plansza się skończyła), prezent drugiej drużyny <span className="text-yellow-300 font-bold">przechodzi na następną rundę</span> (z 10s i 50% liter), chyba że gra się zakończy.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* SECTION 2: WIN CONDITION & NO BONUSES */}
+                    <div className="space-y-4 pt-4 border-t border-white/5">
+                      <h3 className="text-xs font-black tracking-[0.3em] text-emerald-400 uppercase flex items-center gap-2">
+                        <Trophy className="w-4 h-4 text-yellow-400" /> CEL GRY I ZASADY CZYSTEJ RYWALIZACJI
+                      </h3>
+                      <div className="grid gap-2">
+                        <div className="flex items-center gap-4 bg-yellow-400/5 border border-yellow-400/20 p-4 rounded-2xl">
+                          <div className="w-12 h-12 bg-gradient-to-br from-red-600 to-yellow-500 rounded-xl flex items-center justify-center shadow-[0_0_15px_rgba(250,204,21,0.3)] shrink-0">
+                            <Gift className="w-6 h-6 text-white" />
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-black text-yellow-300 uppercase">PIERWSZA DRUŻYNA DO 10 PREZENTÓW WYGRYWA!</h4>
+                            <p className="text-[11px] text-text-secondary leading-relaxed">
+                              Odgadnięcie słowa z aktywnym Prezentem daje <span className="text-white font-bold">+1 Prezent</span> dla drużyny rozwiązującej. Gdy <span className="text-red-400 font-bold">Dzieci</span> zbiorą 10 – ratują Święta! Gdy <span className="text-emerald-400 font-bold">Grinch</span> zbierze 10 – przejmuje Święta!
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-4 bg-stone-900/70 border border-stone-500/40 p-4 rounded-2xl">
+                          <div className="w-12 h-12 bg-stone-800 border border-stone-500/50 rounded-xl flex items-center justify-center shrink-0 text-xl">
+                            🪨
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-black text-stone-200 uppercase">WĘGIEL (1 RAZ NA RUNDĘ)</h4>
+                            <p className="text-[11px] text-text-secondary leading-relaxed">
+                              W każdej rundzie na jednym nieodkrytym słowie pojawia się <span className="text-stone-200 font-bold">🪨 Węgiel</span>. Jego odgadnięcie <span className="text-red-400 font-bold">odbiera z Waszej liny</span> punkty równe długości słowa (jeśli lina ma <span className="text-white font-bold">0 PKT</span>, nic nie tracicie). Gdy na planszy zostanie samo pole Węgla, nowy Prezent przechodzi na następną rundę!
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-4 bg-cyan-950/35 border border-cyan-400/35 p-4 rounded-2xl">
+                          <div className="w-12 h-12 bg-cyan-900/60 border border-cyan-400/50 rounded-xl flex items-center justify-center shrink-0 text-xl">
+                            ❄️
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-black text-cyan-300 uppercase">PŁATKI ŚNIEGU, ŚNIEŻKI I !snow (OD 2. RUNDY)</h4>
+                            <p className="text-[11px] text-text-secondary leading-relaxed">
+                              Na dowolnych nieodkrytych polach (także na Prezentach i Węglu) losowo spadają <span className="text-cyan-200 font-bold">❄️ Płatki Śniegu</span> (zwykle 1, czasem 2), które po losowym czasie topnieją. Zebranie <span className="text-white font-bold">4 Płatków</span> tworzy <span className="text-white font-bold">⚪ Śnieżkę</span>! Od <span className="text-yellow-300 font-bold">2. rundy</span> MVP drużyny z poprzedniej rundy może użyć <span className="text-cyan-300 font-mono font-bold">!snow</span>, by zamrozić najdłuższe słowo na całą rundę (jeśli jest już odgadnięte, pojawia się komunikat nad czatem).
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-4 bg-white/5 border border-white/10 p-4 rounded-2xl">
+                          <div className="w-12 h-12 bg-emerald-900/60 border border-emerald-500/30 rounded-xl flex items-center justify-center shrink-0">
+                            <ShieldCheck className="w-6 h-6 text-emerald-300" />
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-black text-white uppercase">BRAK KLASYCZNYCH BONUSÓW I KAR</h4>
+                            <p className="text-[11px] text-text-secondary leading-relaxed">
+                              Poza Węglem i Śnieżką MVP w trybie świątecznym nie występują klasyczne bonusy specjalne, kary (Mrok, Szron, Pułapki, Fałszywe/Ukryte litery), Adrenalina ani Combo Streak. Liczy się wyłącznie szybkość i współpraca drużyny!
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* SECTION 3: TWITCH COMMANDS */}
+                    <div className="space-y-4 pt-4 border-t border-white/5">
+                      <h3 className="text-xs font-black tracking-[0.3em] text-white uppercase flex items-center gap-2">
+                        <FaTwitch className="w-4 h-4 text-purple-400" /> KOMENDY NA CZACIE TWITCH
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="bg-white/5 border border-white/10 p-3 rounded-xl flex items-center justify-between gap-2">
+                          <code className="text-xs font-mono font-black text-yellow-400 bg-black/40 px-2 py-1 rounded">!join</code>
+                          <span className="text-[10px] text-text-secondary uppercase font-bold text-right">Dołącz do meczu</span>
+                        </div>
+                        <div className="bg-white/5 border border-white/10 p-3 rounded-xl flex items-center justify-between gap-2">
+                          <code className="text-xs font-mono font-black text-red-400 bg-black/40 px-2 py-1 rounded">!leave</code>
+                          <span className="text-[10px] text-text-secondary uppercase font-bold text-right">Opuść poczekalnię</span>
+                        </div>
+                        <div className="bg-cyan-950/40 border border-cyan-400/30 p-3 rounded-xl flex items-center justify-between gap-2">
+                          <code className="text-xs font-mono font-black text-cyan-300 bg-black/40 px-2 py-1 rounded">!snow</code>
+                          <span className="text-[10px] text-cyan-200 uppercase font-bold text-right">MVP zamraża najdłuższe</span>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : helpTab === 'teams' ? (
                   <>
                     {/* SECTION 1: TUG OF WAR MECHANIC */}
                     <div className="space-y-4">
@@ -2961,14 +4309,14 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setHelpTab(gameMode === 'teams' ? 'teams' : 'solo');
+                    setHelpTab(gameMode === 'teams' ? 'teams' : gameMode === 'holiday' ? 'holiday' : 'solo');
                     setShowHelp(true);
                     setShowGameMenu(false);
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left text-xs font-bold text-text-secondary hover:text-white hover:bg-cyan-600/20 transition-colors"
                 >
                   <Info className="w-4 h-4 text-cyan-400" />
-                  {gameMode === 'teams' ? 'Instrukcja drużyny' : 'Instrukcja gry'}
+                  {gameMode === 'teams' ? 'Instrukcja drużyny' : gameMode === 'holiday' ? 'Instrukcja świąteczna' : 'Instrukcja gry'}
                 </button>
                 <button
                   type="button"
@@ -3117,11 +4465,11 @@ export default function App() {
                         <span className="text-[8px] font-bold text-white/40 uppercase">Master Word</span>
                         <div className="bg-black/50 px-2 py-1 rounded text-xs font-mono text-yellow-500 flex justify-between items-center group overflow-hidden">
                           <span className="whitespace-nowrap overflow-hidden text-ellipsis">{currentLevel.masterWord}</span>
-                          <span className="text-[8px] text-white/20 group-hover:text-white/40 shrink-0 ml-2">{gameMode === 'teams' ? `RUNDA ${teamRound}` : `LEVEL ${levelIndex + 1}`}</span>
+                          <span className="text-[8px] text-white/20 group-hover:text-white/40 shrink-0 ml-2">{gameMode === 'teams' || gameMode === 'holiday' ? `RUNDA ${teamRound}` : `LEVEL ${levelIndex + 1}`}</span>
                         </div>
                       </div>
 
-                      {gameMode !== 'teams' && (
+                      {gameMode === 'solo' && (
                         <div className="flex flex-col gap-1">
                           <span className="text-[8px] font-bold text-white/40 uppercase">Jump to Level</span>
                           <div className="flex gap-2">
@@ -3191,17 +4539,21 @@ export default function App() {
                               return;
                             }
 
-                            let user = blueTeam[Math.floor(Math.random() * blueTeam.length)] || 'Niebieski_Bot';
+                            let user = blueTeam[Math.floor(Math.random() * blueTeam.length)] || (gameMode === 'holiday' ? 'Dziecko_Bot' : 'Niebieski_Bot');
                             if (!blueTeam.some(p => p.toLowerCase() === user.toLowerCase())) {
                               setBlueTeam(prev => [...prev, user]);
                             }
-                            processIncomingChatMessage(user, targetWord, { color: '#3b82f6' });
+                            processIncomingChatMessage(user, targetWord, { color: gameMode === 'holiday' ? '#f87171' : '#3b82f6' });
                             if (custom) setDevCustomGuessWord("");
                           }}
-                          className="flex items-center justify-center gap-1.5 bg-blue-600/30 hover:bg-blue-600/50 text-blue-300 border border-blue-500/40 py-2 rounded-xl text-[10px] font-black uppercase transition-all shadow-sm active:scale-95"
+                          className={`flex items-center justify-center gap-1.5 border py-2 rounded-xl text-[10px] font-black uppercase transition-all shadow-sm active:scale-95 ${
+                            gameMode === 'holiday'
+                              ? 'bg-red-600/30 hover:bg-red-600/50 text-yellow-200 border-yellow-400/50'
+                              : 'bg-blue-600/30 hover:bg-blue-600/50 text-blue-300 border-blue-500/40'
+                          }`}
                         >
-                          <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
-                          🔵 Niebiescy
+                          <span className={`w-2 h-2 rounded-full animate-pulse ${gameMode === 'holiday' ? 'bg-yellow-400' : 'bg-blue-400'}`} />
+                          {gameMode === 'holiday' ? '🎄 Dzieci' : '🔵 Niebiescy'}
                         </button>
                         <button 
                           onClick={() => {
@@ -3214,17 +4566,21 @@ export default function App() {
                               return;
                             }
 
-                            let user = redTeam[Math.floor(Math.random() * redTeam.length)] || 'Czerwony_Bot';
+                            let user = redTeam[Math.floor(Math.random() * redTeam.length)] || (gameMode === 'holiday' ? 'Grinch_Bot' : 'Czerwony_Bot');
                             if (!redTeam.some(p => p.toLowerCase() === user.toLowerCase())) {
                               setRedTeam(prev => [...prev, user]);
                             }
-                            processIncomingChatMessage(user, targetWord, { color: '#ef4444' });
+                            processIncomingChatMessage(user, targetWord, { color: gameMode === 'holiday' ? '#4ade80' : '#ef4444' });
                             if (custom) setDevCustomGuessWord("");
                           }}
-                          className="flex items-center justify-center gap-1.5 bg-red-600/30 hover:bg-red-600/50 text-red-300 border border-red-500/40 py-2 rounded-xl text-[10px] font-black uppercase transition-all shadow-sm active:scale-95"
+                          className={`flex items-center justify-center gap-1.5 border py-2 rounded-xl text-[10px] font-black uppercase transition-all shadow-sm active:scale-95 ${
+                            gameMode === 'holiday'
+                              ? 'bg-emerald-600/30 hover:bg-emerald-600/50 text-lime-200 border-lime-400/50'
+                              : 'bg-red-600/30 hover:bg-red-600/50 text-red-300 border-red-500/40'
+                          }`}
                         >
-                          <span className="w-2 h-2 rounded-full bg-red-400 animate-pulse" />
-                          🔴 Czerwoni
+                          <span className={`w-2 h-2 rounded-full animate-pulse ${gameMode === 'holiday' ? 'bg-lime-400' : 'bg-red-400'}`} />
+                          {gameMode === 'holiday' ? '💚 Grinch' : '🔴 Czerwoni'}
                         </button>
                       </div>
 
@@ -3263,7 +4619,7 @@ export default function App() {
                   )}
 
                   {/* Lobby specific dev buttons */}
-                  {gameMode === 'teams' && gameState === 'lobby' && (
+                  {(gameMode === 'teams' || gameMode === 'holiday') && gameState === 'lobby' && (
                     <button 
                       onClick={addTestPlayer}
                       className="w-full flex items-center justify-center gap-1.5 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-400 py-1.5 rounded-xl text-[10px] font-bold uppercase transition-colors"
@@ -3336,6 +4692,226 @@ export default function App() {
                     </div>
                   )}
 
+                  {/* Holiday mode specific dev controls when playing */}
+                  {gameMode === 'holiday' && gameState === 'playing' && (
+                    <div className="pt-1 border-t border-white/5 space-y-1.5">
+                      <div className="flex justify-between items-center text-[8px] font-mono text-yellow-300/70">
+                        <span>R:{teamRound}</span>
+                        <span>Liny: 🎄{holidayTracks.children} / 💚{holidayTracks.grinch}</span>
+                        <span>🎁 {holidayPresents.children}:{holidayPresents.grinch}</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button 
+                          onClick={() => {
+                            holidayTracksRef.current = { children: 0, grinch: 0 };
+                            setHolidayTracks({ children: 0, grinch: 0 });
+                            showFeedback("🎅 Obie liny wyzerowane (0 / 0)!", "success");
+                          }}
+                          className="bg-white/10 hover:bg-white/20 text-white py-1 rounded text-[9px] font-bold transition-colors"
+                        >
+                          🎅 Liny = 0
+                        </button>
+                        <button 
+                          onClick={() => {
+                            const existing = new Set(activeHolidayPresentsRef.current.map(p => p.word));
+                            const pool = possibleAnswers.filter(w => !foundWords.some(fw => fw.word === w) && !existing.has(w) && w !== holidayCoalWordRef.current);
+                            if (pool.length === 0) {
+                              const nextQueue = [...pendingHolidayPresentsRef.current, 'children' as const];
+                              pendingHolidayPresentsRef.current = nextQueue;
+                              setPendingHolidayPresents(nextQueue);
+                              showFeedback("🎁 Brak wolnych haseł — Prezent Dzieci dodany na następną rundę!", "freeze");
+                              return;
+                            }
+                            const targetWord = pool[Math.floor(Math.random() * pool.length)];
+                            const now = Date.now();
+                            const newPresent: ActiveHolidayPresent = {
+                              word: targetWord,
+                              ownerTeam: 'children',
+                              spawnedAt: now,
+                              exclusiveUntil: now + HOLIDAY_EXCLUSIVE_MS,
+                              unlockedAnnounced: false
+                            };
+                            const updated = [...activeHolidayPresentsRef.current, newPresent];
+                            activeHolidayPresentsRef.current = updated;
+                            setActiveHolidayPresents(updated);
+                            setHolidayNow(now);
+                            setHints(prev => {
+                              const cur = prev[targetWord] || [];
+                              const desiredCount = Math.min(targetWord.length - 1, Math.ceil(targetWord.length * 0.5));
+                              const nextIdx = [...cur];
+                              const avail = Array.from({ length: targetWord.length }, (_, i) => i).filter(i => !nextIdx.includes(i)).sort(() => Math.random() - 0.5);
+                              while (nextIdx.length < desiredCount && avail.length > 0) {
+                                const pick = avail.pop();
+                                if (pick !== undefined) nextIdx.push(pick);
+                              }
+                              return { ...prev, [targetWord]: nextIdx.sort((a, b) => a - b) };
+                            });
+                            showFeedback(`🎁 Prezent dla DZIECI na "${targetWord}" (50% liter, 10s)!`, "success");
+                          }}
+                          className="bg-red-600/30 hover:bg-red-600/50 text-yellow-200 py-1 rounded text-[9px] font-bold transition-colors"
+                        >
+                          🎁 +Dzieci
+                        </button>
+                        <button 
+                          onClick={() => {
+                            const existing = new Set(activeHolidayPresentsRef.current.map(p => p.word));
+                            const pool = possibleAnswers.filter(w => !foundWords.some(fw => fw.word === w) && !existing.has(w) && w !== holidayCoalWordRef.current);
+                            if (pool.length === 0) {
+                              const nextQueue = [...pendingHolidayPresentsRef.current, 'grinch' as const];
+                              pendingHolidayPresentsRef.current = nextQueue;
+                              setPendingHolidayPresents(nextQueue);
+                              showFeedback("🎁 Brak wolnych haseł — Prezent Grincha dodany na następną rundę!", "freeze");
+                              return;
+                            }
+                            const targetWord = pool[Math.floor(Math.random() * pool.length)];
+                            const now = Date.now();
+                            const newPresent: ActiveHolidayPresent = {
+                              word: targetWord,
+                              ownerTeam: 'grinch',
+                              spawnedAt: now,
+                              exclusiveUntil: now + HOLIDAY_EXCLUSIVE_MS,
+                              unlockedAnnounced: false
+                            };
+                            const updated = [...activeHolidayPresentsRef.current, newPresent];
+                            activeHolidayPresentsRef.current = updated;
+                            setActiveHolidayPresents(updated);
+                            setHolidayNow(now);
+                            setHints(prev => {
+                              const cur = prev[targetWord] || [];
+                              const desiredCount = Math.min(targetWord.length - 1, Math.ceil(targetWord.length * 0.5));
+                              const nextIdx = [...cur];
+                              const avail = Array.from({ length: targetWord.length }, (_, i) => i).filter(i => !nextIdx.includes(i)).sort(() => Math.random() - 0.5);
+                              while (nextIdx.length < desiredCount && avail.length > 0) {
+                                const pick = avail.pop();
+                                if (pick !== undefined) nextIdx.push(pick);
+                              }
+                              return { ...prev, [targetWord]: nextIdx.sort((a, b) => a - b) };
+                            });
+                            showFeedback(`🎁 Prezent dla GRINCHA na "${targetWord}" (50% liter, 10s)!`, "freeze");
+                          }}
+                          className="bg-emerald-600/30 hover:bg-emerald-600/50 text-lime-200 py-1 rounded text-[9px] font-bold transition-colors"
+                        >
+                          🎁 +Grinch
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button 
+                          onClick={() => {
+                            const eligible = possibleAnswers.filter(
+                              w =>
+                                !processedWordsInRoundRef.current.has(w) &&
+                                !holidaySnowFrozenWordsRef.current.includes(w) &&
+                                !activeSnowflakesRef.current.some(sf => sf.word === w)
+                            );
+                            if (eligible.length === 0) {
+                              showFeedback("❄️ Brak pól do zrespienia płatka!", "error");
+                              return;
+                            }
+                            const pick = eligible[Math.floor(Math.random() * eligible.length)];
+                            const now = Date.now();
+                            const nextSf = [...activeSnowflakesRef.current, { word: pick, spawnedAt: now, expiresAt: now + 15000 }].slice(-2);
+                            activeSnowflakesRef.current = nextSf;
+                            setActiveSnowflakes(nextSf);
+                            nextSnowflakeSpawnAtRef.current = 0;
+                            showFeedback(`❄️ Zrespiono płatek na "${pick}"!`, "freeze");
+                          }}
+                          className="bg-cyan-600/30 hover:bg-cyan-600/50 text-cyan-200 py-1 rounded text-[9px] font-bold transition-colors"
+                        >
+                          ❄️ Zresp Płatek
+                        </button>
+                        <button 
+                          onClick={() => {
+                            const nextBalls = {
+                              children: holidaySnowballsRef.current.children + 1,
+                              grinch: holidaySnowballsRef.current.grinch + 1
+                            };
+                            holidaySnowballsRef.current = nextBalls;
+                            setHolidaySnowballs(nextBalls);
+                            showFeedback("⚪ Dodano +1 Śnieżkę obu drużynom!", "freeze");
+                          }}
+                          className="bg-sky-600/30 hover:bg-sky-600/50 text-sky-200 py-1 rounded text-[9px] font-bold transition-colors"
+                        >
+                          ⚪ +1 Śnieżka (Obie)
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button 
+                          onClick={() => {
+                            matchEndingRef.current = true;
+                            holidayWinnerRef.current = 'children';
+                            holidayPresentsRef.current = { ...holidayPresentsRef.current, children: HOLIDAY_PRESENT_TARGET };
+                            setHolidayPresents(holidayPresentsRef.current);
+                            setHolidayWinner('children');
+                            processRoundResults(true);
+                            showFeedback("🎄 Symulacja: Dzieci Uratowały Święta!", "success");
+                          }}
+                          className="bg-red-600/30 hover:bg-red-600/50 text-yellow-200 py-1 rounded text-[9px] font-bold transition-colors"
+                        >
+                          🎄 Win Dzieci (10)
+                        </button>
+                        <button 
+                          onClick={() => {
+                            matchEndingRef.current = true;
+                            holidayWinnerRef.current = 'grinch';
+                            holidayPresentsRef.current = { ...holidayPresentsRef.current, grinch: HOLIDAY_PRESENT_TARGET };
+                            setHolidayPresents(holidayPresentsRef.current);
+                            setHolidayWinner('grinch');
+                            processRoundResults(true);
+                            showFeedback("💚 Symulacja: Grinch Przejął Święta!", "success");
+                          }}
+                          className="bg-emerald-600/30 hover:bg-emerald-600/50 text-lime-200 py-1 rounded text-[9px] font-bold transition-colors"
+                        >
+                          💚 Win Grinch (10)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isHolidayActive && (
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        onClick={() => setBlizzardMode(prev => !prev)}
+                        className={`py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors border ${
+                          blizzardMode
+                            ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/40'
+                            : 'bg-white/5 hover:bg-white/10 text-white/60 border-white/10'
+                        }`}
+                      >
+                        🌬️ Zamieć
+                      </button>
+                      <button
+                        onClick={() => triggerSantaSleigh(7000)}
+                        className="bg-red-600/25 hover:bg-red-600/40 text-yellow-200 py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors border border-yellow-400/30"
+                      >
+                        🦌 Test Sań
+                      </button>
+                      <button
+                        onClick={() => setHolidayTreeStage(prev => (prev >= 10 ? 0 : prev + 1))}
+                        className="bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors border border-emerald-400/30"
+                      >
+                        🎄 Choinka ({effectiveTreeStage}/10)
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={() => setDevForceHolidayTheme(prev => !prev)}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all border cursor-pointer ${
+                      devForceHolidayTheme
+                        ? 'bg-emerald-600/30 hover:bg-emerald-600/40 text-yellow-300 border-yellow-400/50'
+                        : 'bg-white/5 hover:bg-white/10 text-white/70 border-white/10'
+                    }`}
+                    title="Włącz lub wyłącz motyw świąteczny poza okresem 6 grudnia - 6 stycznia"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Snowflake className="w-3.5 h-3.5 text-yellow-300" />
+                      Świąteczny (Dev)
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded text-[8px] font-mono ${devForceHolidayTheme ? 'bg-yellow-400 text-black' : 'bg-white/15 text-white/60'}`}>
+                      {devForceHolidayTheme ? 'WŁ' : isHolidayDate ? 'AUTO' : 'WYŁ'}
+                    </span>
+                  </button>
+
                   <button 
                     onClick={() => {
                       clearStats();
@@ -3360,12 +4936,28 @@ export default function App() {
     return (
       <div className="min-h-screen bg-bg-main text-text-primary font-sans flex flex-col items-center p-6 pt-12 pb-16 relative overflow-y-auto custom-scrollbar">
         {/* Animated background accents */}
-        <div className="absolute top-1/4 left-1/4 w-64 h-64 bg-accent-red/5 rounded-full blur-3xl animate-pulse" />
-        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-purple-500/5 rounded-full blur-3xl animate-pulse delay-700" />
+        {isHolidayActive ? (
+          <>
+            <div className="absolute top-1/4 left-1/4 w-72 h-72 bg-emerald-600/15 rounded-full blur-3xl animate-pulse pointer-events-none" />
+            <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-red-600/15 rounded-full blur-3xl animate-pulse delay-700 pointer-events-none" />
+            <div className="absolute top-16 left-1/2 -translate-x-1/2 w-80 h-40 bg-yellow-400/10 rounded-full blur-3xl pointer-events-none" />
+          </>
+        ) : (
+          <>
+            <div className="absolute top-1/4 left-1/4 w-64 h-64 bg-accent-red/5 rounded-full blur-3xl animate-pulse" />
+            <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-purple-500/5 rounded-full blur-3xl animate-pulse delay-700" />
+          </>
+        )}
         {gameMode === 'teams' && (
           <>
             <div className="absolute top-1/3 left-10 w-80 h-80 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
             <div className="absolute top-1/3 right-10 w-80 h-80 bg-red-600/10 rounded-full blur-3xl pointer-events-none" />
+          </>
+        )}
+        {gameMode === 'holiday' && (
+          <>
+            <div className="absolute top-1/3 left-10 w-80 h-80 bg-red-600/15 rounded-full blur-3xl pointer-events-none" />
+            <div className="absolute top-1/3 right-10 w-80 h-80 bg-emerald-600/15 rounded-full blur-3xl pointer-events-none" />
           </>
         )}
         
@@ -3373,16 +4965,20 @@ export default function App() {
         <div className="absolute top-8 right-8 z-20">
           <button 
             onClick={() => setShowSettings(true)}
-            className="p-4 bg-bg-card border border-border-color rounded-2xl hover:bg-neutral-800 transition-all active:scale-90 group shadow-xl"
+            className={`p-4 border rounded-2xl transition-all active:scale-90 group shadow-xl ${
+              isHolidayActive
+                ? 'bg-[#0C2217]/95 border-yellow-500/40 hover:bg-emerald-950'
+                : 'bg-bg-card border-border-color hover:bg-neutral-800'
+            }`}
           >
-            <Settings className="w-6 h-6 text-text-secondary group-hover:rotate-90 transition-transform duration-500" />
+            <Settings className={`w-6 h-6 group-hover:rotate-90 transition-transform duration-500 ${isHolidayActive ? 'text-yellow-400' : 'text-text-secondary'}`} />
           </button>
         </div>
 
         <motion.div 
           initial={{ opacity: 0, y: 30 }}
           animate={{ opacity: 1, y: 0 }}
-          className={`z-10 flex flex-col items-center w-full text-center transition-all duration-300 ${gameMode === 'teams' ? 'max-w-4xl' : 'max-w-md'}`}
+          className={`z-10 flex flex-col items-center w-full text-center transition-all duration-300 ${gameMode === 'teams' || gameMode === 'holiday' ? 'max-w-4xl' : 'max-w-md'}`}
         >
           {/* Logo Section */}
           <div className="mb-2 relative group">
@@ -3391,7 +4987,11 @@ export default function App() {
               animate={{ scale: 1, opacity: 1 }}
               src={logoImg} 
               alt="Logo" 
-              className="w-48 h-48 md:w-56 md:h-56 object-contain drop-shadow-[0_0_25px_rgba(230,57,70,0.4)] transition-all duration-500 group-hover:scale-105"
+              className={`w-48 h-48 md:w-56 md:h-56 object-contain transition-all duration-500 group-hover:scale-105 ${
+                isHolidayActive
+                  ? 'drop-shadow-[0_0_28px_rgba(250,204,21,0.35)]'
+                  : 'drop-shadow-[0_0_25px_rgba(230,57,70,0.4)]'
+              }`}
               onError={(e) => {
                 e.currentTarget.style.display = 'none';
               }}
@@ -3399,26 +4999,33 @@ export default function App() {
           </div>
 
           <h1 className="text-4xl font-black tracking-tighter mb-1 italic">
-            TWITCH<span className="text-accent-red">SŁÓWKA</span>
+            TWITCH<span className={isHolidayActive ? 'text-red-500 drop-shadow-[0_0_12px_rgba(250,204,21,0.3)]' : 'text-accent-red'}>SŁÓWKA</span>
           </h1>
-          <p className="text-text-secondary font-medium tracking-widest text-[10px] uppercase mb-6 opacity-60">
+          {isHolidayActive && (
+            <div className="mb-2 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gradient-to-r from-red-700/80 via-emerald-800/80 to-red-700/80 border border-yellow-400/50 shadow-[0_0_15px_rgba(250,204,21,0.2)]">
+              <span className="text-[10px] font-black tracking-[0.2em] text-yellow-300 uppercase">
+                🎄 EDYCJA ŚWIĄTECZNA • 6 XII – 6 I
+              </span>
+            </div>
+          )}
+          <p className="text-text-secondary font-medium tracking-widest text-[10px] uppercase mb-6 opacity-70">
             INTERAKTYWNA WYKREŚLANKA DLA TWOJEGO CZATU
           </p>
 
           {/* Mode Selector Tabs */}
-          <div className="w-full grid grid-cols-2 gap-2 p-1.5 bg-black/50 border border-white/10 rounded-2xl mb-6 shadow-2xl backdrop-blur-md">
+          <div className={`w-full grid ${isHolidayActive ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'} gap-2 p-1.5 bg-black/50 border border-white/10 rounded-2xl mb-6 shadow-2xl backdrop-blur-md`}>
             <button
               onClick={() => {
                 setGameMode('solo');
                 localStorage.setItem('gameMode', 'solo');
               }}
-              className={`py-3.5 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all flex items-center justify-center gap-2.5 ${
+              className={`py-3.5 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all flex items-center justify-center gap-2.5 cursor-pointer ${
                 gameMode === 'solo'
                   ? 'bg-accent-red text-white shadow-[0_0_20px_rgba(230,57,70,0.5)] scale-[1.02]'
                   : 'text-text-secondary hover:text-white hover:bg-white/5'
               }`}
             >
-              <Trophy className="w-4 h-4" />
+              <Trophy className="w-4 h-4 shrink-0" />
               KLASYCZNY (FFA)
             </button>
             <button
@@ -3426,15 +5033,31 @@ export default function App() {
                 setGameMode('teams');
                 localStorage.setItem('gameMode', 'teams');
               }}
-              className={`py-3.5 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all flex items-center justify-center gap-2.5 ${
+              className={`py-3.5 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all flex items-center justify-center gap-2.5 cursor-pointer ${
                 gameMode === 'teams'
                   ? 'bg-gradient-to-r from-blue-600 via-purple-600 to-red-600 text-white shadow-[0_0_25px_rgba(59,130,246,0.5)] scale-[1.02]'
                   : 'text-text-secondary hover:text-white hover:bg-white/5'
               }`}
             >
-              <Swords className="w-4 h-4 text-yellow-300" />
-              DRUŻYNÓWKA (PRZECIĄGANIE LINY)
+              <Swords className="w-4 h-4 text-yellow-300 shrink-0" />
+              DRUŻYNÓWKA (LINA)
             </button>
+            {isHolidayActive && (
+              <button
+                onClick={() => {
+                  setGameMode('holiday');
+                  localStorage.setItem('gameMode', 'holiday');
+                }}
+                className={`py-3.5 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all flex items-center justify-center gap-2.5 cursor-pointer ${
+                  gameMode === 'holiday'
+                    ? 'bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 text-white shadow-[0_0_25px_rgba(250,204,21,0.5)] scale-[1.02]'
+                    : 'text-yellow-300/80 hover:text-white hover:bg-emerald-950/60'
+                }`}
+              >
+                <Gift className="w-4 h-4 text-yellow-200 shrink-0" />
+                🎄 DZIECI vs GRINCH
+              </button>
+            )}
           </div>
 
           {/* Twitch Connection Card (Shared) */}
@@ -4215,8 +5838,496 @@ export default function App() {
                   </div>
                 </div>
               )}
+            </div>
+          )}
 
-              {/* Context Menu for Lobby & Team Players (Right-click menu) */}
+          {/* HOLIDAY MODE CONTENT (DZIECI vs GRINCH) */}
+          {gameMode === 'holiday' && (
+            <div className="w-full flex flex-col gap-6">
+              {/* Holiday Mode Compact Rules Card (NO BONUSES / PENALTIES) */}
+              <div className="w-full bg-gradient-to-br from-[#0F281A]/95 via-[#091810]/95 to-[#220B0E]/95 border border-yellow-500/30 rounded-2xl p-5 shadow-2xl backdrop-blur-md flex flex-col gap-4 text-left">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-yellow-500/20">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 rounded-xl bg-red-600/25 text-yellow-300 border border-yellow-400/40 shadow-[0_0_15px_rgba(250,204,21,0.2)]">
+                      <Gift className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-xs md:text-sm font-black uppercase text-white tracking-wider">
+                          TRYB ŚWIĄTECZNY: DZIECI vs GRINCH
+                        </h3>
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-yellow-400/20 text-yellow-300 border border-yellow-400/40 font-mono font-bold">
+                          CEL: 10 PREZENTÓW
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-emerald-200/70 font-bold uppercase tracking-wider">
+                        Dwie niezależne liny od Mikołaja • Zrzut prezentu na 15 PKT • Bez bonusów i kar
+                      </p>
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 text-[9px] font-black uppercase tracking-wider text-yellow-300">
+                    BEZ BONUSÓW I KAR
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px]">
+                  <div className="bg-black/35 border border-red-500/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-yellow-300 uppercase tracking-wider">🎅 1. NIEZALEŻNE LINY (0 → 15)</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Od Mikołaja biegną <span className="text-white font-bold">dwie osobne liny</span>. Słowo ładuje tylko Waszą linę (<span className="text-yellow-200 font-bold">litery × 0.5</span>) do <span className="text-white font-bold">15 PKT</span> – bez cofania przeciwnika!
+                    </p>
+                  </div>
+                  <div className="bg-black/35 border border-yellow-500/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-yellow-300 uppercase tracking-wider">🎁 2. PREZENT + 50% + 10s</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Pełna lina zeruje się i rzuca <span className="text-yellow-300 font-bold">Prezent</span> (<span className="text-white font-bold">50% liter</span>, <span className="text-white font-bold">10s</span> tylko dla Was). Brak wolnego pola? Przechodzi na następną rundę!
+                    </p>
+                  </div>
+                  <div className="bg-black/35 border border-emerald-500/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-emerald-300 uppercase tracking-wider">🏆 3. CEL 10 PREZENTÓW & 🪨 WĘGIEL</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Pierwsza drużyna z <span className="text-white font-bold">10 Prezentami</span> wygrywa! Uważajcie na <span className="text-stone-300 font-bold">1× 🪨 Węgiel</span> co rundę – cofa linę (min. 0).
+                    </p>
+                  </div>
+                  <div className="bg-black/35 border border-cyan-400/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-cyan-300 uppercase tracking-wider">❄️ 4. PŁATKI ŚNIEGU & !snow</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Łapcie spadające <span className="text-cyan-200 font-bold">❄️ Płatki</span> (4 = <span className="text-white font-bold">⚪ Śnieżka</span>). Od <span className="text-yellow-300 font-bold">2. rundy</span> MVP drużyny używa <span className="text-cyan-300 font-mono font-bold">!snow</span>, by zamrozić najdłuższe słowo na całą rundę!
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Poczekalnia / Podział drużyn Dzieci vs Grinch */}
+              {blueTeam.length === 0 && redTeam.length === 0 ? (
+                <div className="w-full bg-bg-card border border-yellow-500/30 rounded-2xl shadow-2xl flex flex-col overflow-hidden backdrop-blur-md">
+                  <div className="w-full bg-gradient-to-r from-red-950/60 via-[#0E261A]/80 to-emerald-950/60 border-b border-yellow-500/20 p-6 relative overflow-hidden text-center">
+                    <div className="flex flex-col items-center">
+                      <div className="flex items-center gap-3 mb-2">
+                        <span className="p-2 bg-red-500/20 text-yellow-300 rounded-xl border border-yellow-400/40">
+                          <Gift className="w-5 h-5" />
+                        </span>
+                        <span className="font-black italic text-xl md:text-2xl tracking-tighter text-white uppercase">
+                          POCZEKALNIA: DZIECI vs GRINCH
+                        </span>
+                        <span className="p-2 bg-emerald-500/20 text-lime-300 rounded-xl border border-emerald-500/40">
+                          <Ghost className="w-5 h-5" />
+                        </span>
+                      </div>
+                      <p className="text-yellow-400 font-black tracking-widest text-xs uppercase mb-1">
+                        WPISZ NA CZACIE: <span className="bg-yellow-400/20 px-2 py-0.5 rounded text-white border border-yellow-400/40">!join</span> LUB <span className="bg-yellow-400/20 px-2 py-0.5 rounded text-white border border-yellow-400/40">!dolacz</span>
+                      </p>
+                      <p className="text-white/45 text-[10px] font-bold uppercase tracking-wider">
+                        Aby zrezygnować wpisz <span className="text-white/75">!leave</span>. Rozlosuj drużyny Dzieci i Grincha poniżej!
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 mt-5 pt-4 border-t border-white/10">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-white/70">
+                          ZAPISANYCH DO MECZU:
+                        </span>
+                        <span className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-black border ${
+                          teamLobbyPlayers.length >= 2 
+                            ? 'bg-green-500/20 text-green-400 border-green-500/30' 
+                            : 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30'
+                        }`}>
+                          {teamLobbyPlayers.length} GRACZY
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {isDevAuthorized && (
+                          <button
+                            onClick={addTestPlayer}
+                            className="px-3 py-1.5 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 rounded-xl text-[10px] font-black text-cyan-400 hover:text-cyan-300 transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            + DODAJ GRACZA TESTOWEGO
+                          </button>
+                        )}
+                        {teamLobbyPlayers.length > 0 && (
+                          <button
+                            onClick={() => {
+                              setTeamLobbyPlayers([]);
+                              setBlueTeam([]);
+                              setRedTeam([]);
+                            }}
+                            className="px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 rounded-xl text-[10px] font-black text-red-400 hover:text-red-300 transition-all active:scale-95 cursor-pointer"
+                          >
+                            WYCZYŚĆ POCZEKALNIĘ
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="p-6 flex flex-col items-center">
+                    <div className="w-full flex items-center justify-between mb-4">
+                      <span className="text-[10px] font-black tracking-widest text-text-secondary uppercase">
+                        LISTA GRACZY W POCZEKALNI:
+                      </span>
+                      <span className="text-[10px] font-bold text-yellow-400/80 bg-yellow-400/10 px-2 py-0.5 rounded border border-yellow-400/20">
+                        PRAWY KLIK = PRZYDZIAŁ DO DRUŻYNY
+                      </span>
+                    </div>
+
+                    {teamLobbyPlayers.length === 0 ? (
+                      <div className="py-12 flex flex-col items-center justify-center text-center text-white/30 space-y-2">
+                        <Gift className="w-10 h-10 stroke-1 text-yellow-400/50" />
+                        <p className="text-xs font-bold uppercase tracking-wider">
+                          Czekam na graczy z czatu...
+                        </p>
+                        <p className="text-[10px] text-white/25">
+                          {isDevAuthorized 
+                            ? "Wpisz !join na czacie lub kliknij przycisk „+ Dodaj gracza testowego” powyżej." 
+                            : "Wpisz !join na czacie Twitch, aby dołączyć do świątecznej bitwy."}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap justify-center gap-2 mb-3 max-h-56 overflow-y-auto p-2 w-full custom-scrollbar">
+                          {teamLobbyPlayers.map((player) => (
+                            <div 
+                              key={player}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setLobbyContextMenu({
+                                  x: e.clientX,
+                                  y: e.clientY,
+                                  player,
+                                  source: 'unassigned'
+                                });
+                              }}
+                              className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 hover:border-yellow-500/40 rounded-xl flex items-center gap-2 group transition-all select-none shadow-sm cursor-context-menu"
+                            >
+                              <span className="w-2 h-2 rounded-full bg-yellow-400 shadow-[0_0_6px_#facc15]" />
+                              <span className="text-xs font-bold text-white">{player}</span>
+                              <div className="flex items-center gap-1 ml-1 opacity-60 group-hover:opacity-100 transition-opacity">
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    movePlayerToTeam(player, 'blue');
+                                    showFeedback(`${player} przydzielony do Dzieci! 🎄`, "success");
+                                  }}
+                                  title="Przydziel do Dzieci"
+                                  className="p-1 text-yellow-300 hover:text-white hover:bg-red-600/50 rounded transition-all cursor-pointer"
+                                >
+                                  <Gift className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    movePlayerToTeam(player, 'red');
+                                    showFeedback(`${player} przydzielony do Grincha! 💚`, "success");
+                                  }}
+                                  title="Przydziel do Grincha"
+                                  className="p-1 text-lime-400 hover:text-white hover:bg-emerald-600/50 rounded transition-all cursor-pointer"
+                                >
+                                  <Ghost className="w-3.5 h-3.5" />
+                                </button>
+                                <button 
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    removePlayerFromLobby(player);
+                                  }}
+                                  title="Usuń z gry"
+                                  className="p-1 text-white/40 hover:text-red-400 transition-colors cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+
+                    <button
+                      disabled={teamLobbyPlayers.length < 2}
+                      onClick={shuffleTeams}
+                      className={`w-full py-4 rounded-xl font-black text-xs tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2
+                        ${teamLobbyPlayers.length >= 2 
+                          ? 'bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 hover:from-red-500 hover:to-emerald-500 text-white shadow-[0_0_20px_rgba(250,204,21,0.35)] cursor-pointer' 
+                          : 'bg-neutral-800 text-neutral-600 cursor-not-allowed opacity-50'
+                        }
+                      `}
+                    >
+                      <Shuffle className="w-4 h-4" />
+                      ROZLOSUJ: DZIECI vs GRINCH (50 / 50)
+                    </button>
+                    {teamLobbyPlayers.length < 2 && (
+                      <span className="text-[9px] font-bold text-yellow-500/80 uppercase tracking-widest mt-2">
+                        Wymagane minimum 2 osoby w poczekalni, aby rozlosować składy.
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="w-full flex flex-col gap-4">
+                  <div className="w-full bg-gradient-to-r from-red-950/50 via-[#0E261A]/60 to-emerald-950/50 border border-yellow-500/25 rounded-2xl p-4 shadow-xl backdrop-blur-md flex flex-wrap items-center justify-between gap-3 text-center sm:text-left">
+                    <div className="flex items-center gap-2.5">
+                      <div className="p-1.5 rounded-lg bg-red-500/20 text-yellow-300 border border-yellow-400/30">
+                        <Gift className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black text-white uppercase tracking-wider">
+                            SKŁADY ŚWIĄTECZNE GOTOWE
+                          </span>
+                          <span className="text-[9px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold uppercase">
+                            CEL: 10 PREZENTÓW
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-yellow-400 font-bold uppercase tracking-wider">
+                          Nowi widzowie mogą dopisać się wpisując <span className="text-white">!join</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-black uppercase text-white/60">
+                        ŁĄCZNIE: {teamLobbyPlayers.length} GRACZY
+                      </span>
+                      {isDevAuthorized && (
+                        <button
+                          onClick={addTestPlayer}
+                          className="px-2.5 py-1 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 rounded-lg text-[9px] font-black text-cyan-400 hover:text-cyan-300 transition-all flex items-center gap-1 active:scale-95 cursor-pointer"
+                        >
+                          <UserPlus className="w-3 h-3" />
+                          + TEST
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {unassignedPlayers.length > 0 && (
+                    <div className="w-full bg-neutral-900/90 border-2 border-yellow-500/40 rounded-2xl p-4 shadow-xl flex flex-col backdrop-blur-md">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-3 border-b border-yellow-500/20">
+                        <div className="flex items-center gap-2">
+                          <div className="w-6 h-6 rounded-lg bg-yellow-500/20 border border-yellow-500/40 flex items-center justify-center text-yellow-400">
+                            <Users className="w-3.5 h-3.5" />
+                          </div>
+                          <span className="font-black text-yellow-400 tracking-wider text-xs uppercase">
+                            POCZEKALNIA / NIEPRZYDZIELENI ({unassignedPlayers.length})
+                          </span>
+                        </div>
+                        <button
+                          onClick={distributeUnassigned}
+                          className="px-2.5 py-1 bg-yellow-500/20 hover:bg-yellow-500/30 border border-yellow-500/40 rounded-lg text-[10px] font-black text-yellow-300 hover:text-yellow-200 transition-all flex items-center gap-1 active:scale-95 cursor-pointer"
+                        >
+                          <Shuffle className="w-3 h-3" />
+                          ROZLOSUJ POZOSTAŁYCH
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-1 custom-scrollbar">
+                        {unassignedPlayers.map((player) => (
+                          <div 
+                            key={player}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              setLobbyContextMenu({ x: e.clientX, y: e.clientY, player, source: 'unassigned' });
+                            }}
+                            className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 hover:border-yellow-500/40 rounded-xl flex items-center gap-2 group transition-all select-none shadow-sm cursor-context-menu"
+                          >
+                            <span className="w-2 h-2 rounded-full bg-yellow-400 shadow-[0_0_6px_#facc15]" />
+                            <span className="text-xs font-bold text-white">{player}</span>
+                            <div className="flex items-center gap-1 ml-1 opacity-70 group-hover:opacity-100 transition-opacity">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  movePlayerToTeam(player, 'blue');
+                                  showFeedback(`${player} przydzielony do Dzieci! 🎄`, "success");
+                                }}
+                                title="Przydziel do Dzieci"
+                                className="p-1 text-yellow-300 hover:text-white hover:bg-red-600/50 rounded transition-all cursor-pointer"
+                              >
+                                <Gift className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  movePlayerToTeam(player, 'red');
+                                  showFeedback(`${player} przydzielony do Grincha! 💚`, "success");
+                                }}
+                                title="Przydziel do Grincha"
+                                className="p-1 text-lime-400 hover:text-white hover:bg-emerald-600/50 rounded transition-all cursor-pointer"
+                              >
+                                <Ghost className="w-3.5 h-3.5" />
+                              </button>
+                              <button 
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removePlayerFromLobby(player);
+                                }}
+                                title="Usuń całkowicie"
+                                className="p-1 text-white/40 hover:text-red-400 transition-colors cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Dzieci Column (stored in blueTeam) */}
+                    <div className="bg-red-950/25 border-2 border-red-500/45 rounded-2xl p-5 shadow-2xl flex flex-col backdrop-blur-md">
+                      <div className="flex items-center justify-between pb-3 mb-3 border-b border-red-500/30">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-lg bg-red-600 flex items-center justify-center text-yellow-200 shadow-[0_0_10px_rgba(239,68,68,0.5)]">
+                            <Gift className="w-4 h-4" />
+                          </div>
+                          <span className="font-black text-red-300 tracking-wider text-sm uppercase">
+                            🎄 DRUŻYNA DZIECI
+                          </span>
+                        </div>
+                        <span className="text-xs font-mono font-black text-yellow-200 bg-red-500/20 px-2 py-0.5 rounded-full border border-yellow-400/30">
+                          {blueTeam.length} GRACZY
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5 min-h-[160px] max-h-[260px] overflow-y-auto custom-scrollbar pr-1">
+                        {blueTeam.map((player) => (
+                          <div 
+                            key={player}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              setLobbyContextMenu({ x: e.clientX, y: e.clientY, player, source: 'blue' });
+                            }}
+                            className="flex items-center justify-between bg-red-900/30 hover:bg-red-900/50 border border-red-500/25 px-3 py-2 rounded-xl transition-colors group select-none"
+                          >
+                            <span className="text-xs font-bold text-white truncate max-w-[130px]">{player}</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={() => revertPlayerToLobby(player)}
+                                title="Wycofaj do poczekalni"
+                                className="px-2 py-1 bg-white/5 hover:bg-yellow-500/25 text-yellow-300 hover:text-yellow-100 border border-yellow-500/20 rounded-lg text-[9px] font-black uppercase transition-all flex items-center gap-1 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Do poczekalni</span>
+                              </button>
+                              <button
+                                onClick={() => movePlayerToTeam(player, 'red')}
+                                title="Przenieś do Grincha"
+                                className="px-2 py-1 bg-white/5 hover:bg-emerald-600/40 text-lime-300 hover:text-white rounded-lg text-[9px] font-black uppercase transition-all flex items-center gap-1 cursor-pointer"
+                              >
+                                <span>Do Grincha</span>
+                                <ArrowRight className="w-3 h-3" />
+                              </button>
+                              <button
+                                onClick={() => removePlayerFromLobby(player)}
+                                title="Usuń całkowicie"
+                                className="p-1 text-white/40 hover:text-red-400 transition-colors cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Grinch Column (stored in redTeam) */}
+                    <div className="bg-emerald-950/30 border-2 border-emerald-500/45 rounded-2xl p-5 shadow-2xl flex flex-col backdrop-blur-md">
+                      <div className="flex items-center justify-between pb-3 mb-3 border-b border-emerald-500/30">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-lg bg-emerald-600 flex items-center justify-center text-lime-200 shadow-[0_0_10px_rgba(34,197,94,0.5)]">
+                            <Ghost className="w-4 h-4" />
+                          </div>
+                          <span className="font-black text-lime-300 tracking-wider text-sm uppercase">
+                            💚 DRUŻYNA GRINCHA
+                          </span>
+                        </div>
+                        <span className="text-xs font-mono font-black text-lime-200 bg-emerald-500/20 px-2 py-0.5 rounded-full border border-lime-400/30">
+                          {redTeam.length} GRACZY
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5 min-h-[160px] max-h-[260px] overflow-y-auto custom-scrollbar pr-1">
+                        {redTeam.map((player) => (
+                          <div 
+                            key={player}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              setLobbyContextMenu({ x: e.clientX, y: e.clientY, player, source: 'red' });
+                            }}
+                            className="flex items-center justify-between bg-emerald-900/30 hover:bg-emerald-900/50 border border-emerald-500/25 px-3 py-2 rounded-xl transition-colors group select-none"
+                          >
+                            <span className="text-xs font-bold text-white truncate max-w-[130px]">{player}</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={() => movePlayerToTeam(player, 'blue')}
+                                title="Przenieś do Dzieci"
+                                className="px-2 py-1 bg-white/5 hover:bg-red-600/40 text-yellow-200 hover:text-white rounded-lg text-[9px] font-black uppercase transition-all flex items-center gap-1 cursor-pointer"
+                              >
+                                <ArrowLeft className="w-3 h-3" />
+                                <span>Do Dzieci</span>
+                              </button>
+                              <button
+                                onClick={() => revertPlayerToLobby(player)}
+                                title="Wycofaj do poczekalni"
+                                className="px-2 py-1 bg-white/5 hover:bg-yellow-500/25 text-yellow-300 hover:text-yellow-100 border border-yellow-500/20 rounded-lg text-[9px] font-black uppercase transition-all flex items-center gap-1 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Do poczekalni</span>
+                              </button>
+                              <button
+                                onClick={() => removePlayerFromLobby(player)}
+                                title="Usuń całkowicie"
+                                className="p-1 text-white/40 hover:text-red-400 transition-colors cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Actions Row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                    <button
+                      onClick={shuffleTeams}
+                      className="py-3 px-3 bg-white/5 hover:bg-white/10 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all border border-white/10 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Shuffle className="w-4 h-4 text-yellow-400 shrink-0" />
+                      <span>PRZETASUJ (50/50)</span>
+                    </button>
+                    <button
+                      onClick={revertAllToLobby}
+                      className="py-3 px-3 bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-300 hover:text-yellow-200 rounded-xl text-xs font-black uppercase tracking-wider transition-all border border-yellow-500/20 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4 text-yellow-400 shrink-0" />
+                      <span>DO POCZEKALNI</span>
+                    </button>
+                    <button
+                      disabled={!isConnected || blueTeam.length === 0 || redTeam.length === 0}
+                      onClick={startHolidayGame}
+                      title={!isConnected ? "Najpierw połącz bota z kontem Twitch" : undefined}
+                      className={`sm:col-span-2 md:col-span-2 py-3.5 rounded-xl font-black text-sm tracking-[0.2em] uppercase transition-all shadow-2xl active:scale-95 flex items-center justify-center gap-2
+                        ${isConnected && blueTeam.length > 0 && redTeam.length > 0
+                          ? 'bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 hover:from-red-500 hover:to-emerald-500 text-white shadow-[0_0_25px_rgba(250,204,21,0.45)] cursor-pointer'
+                          : 'bg-neutral-800 text-neutral-600 cursor-not-allowed opacity-50'
+                        }
+                      `}
+                    >
+                      <Gift className="w-5 h-5 text-yellow-200" />
+                      {!isConnected ? "POŁĄCZ BOTA Z TWITCH, ABY GRAĆ" : "START: DZIECI vs GRINCH"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Shared Context Menu & Bottom Navigation Bar for Teams & Holiday Mode */}
+          {(gameMode === 'teams' || gameMode === 'holiday') && (
+            <>
               <AnimatePresence>
                 {lobbyContextMenu && (
                   <>
@@ -4242,7 +6353,11 @@ export default function App() {
                       <div className="px-3 py-1.5 border-b border-white/10 flex items-center justify-between">
                         <span className="text-xs font-black text-white truncate max-w-[130px]">{lobbyContextMenu.player}</span>
                         <span className="text-[9px] font-bold text-white/40 uppercase">
-                          {lobbyContextMenu.source === 'unassigned' ? 'POCZEKALNIA' : lobbyContextMenu.source === 'blue' ? 'NIEBIESCY' : 'CZERWONI'}
+                          {lobbyContextMenu.source === 'unassigned'
+                            ? 'POCZEKALNIA'
+                            : lobbyContextMenu.source === 'blue'
+                              ? (gameMode === 'holiday' ? 'DZIECI' : 'NIEBIESCY')
+                              : (gameMode === 'holiday' ? 'GRINCH' : 'CZERWONI')}
                         </span>
                       </div>
 
@@ -4251,12 +6366,29 @@ export default function App() {
                           onClick={() => {
                             movePlayerToTeam(lobbyContextMenu.player, 'blue');
                             setLobbyContextMenu(null);
-                            showFeedback(`${lobbyContextMenu.player} przydzielony do Drużyny Niebieskiej!`, "success");
+                            showFeedback(
+                              gameMode === 'holiday'
+                                ? `${lobbyContextMenu.player} przydzielony do Dzieci! 🎄`
+                                : `${lobbyContextMenu.player} przydzielony do Drużyny Niebieskiej!`,
+                              "success"
+                            );
                           }}
-                          className="w-full px-3 py-2 text-left text-xs font-bold text-blue-400 hover:text-white hover:bg-blue-600/30 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+                          className={`w-full px-3 py-2 text-left text-xs font-bold rounded-lg flex items-center gap-2 transition-colors cursor-pointer ${
+                            gameMode === 'holiday'
+                              ? 'text-yellow-300 hover:text-white hover:bg-red-600/35'
+                              : 'text-blue-400 hover:text-white hover:bg-blue-600/30'
+                          }`}
                         >
-                          <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
-                          <span>{lobbyContextMenu.source === 'red' ? 'Przenieś do Niebieskich' : 'Przydziel do Niebieskich'}</span>
+                          {gameMode === 'holiday' ? (
+                            <Gift className="w-4 h-4 text-yellow-300 shrink-0" />
+                          ) : (
+                            <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
+                          )}
+                          <span>
+                            {lobbyContextMenu.source === 'red'
+                              ? (gameMode === 'holiday' ? 'Przenieś do Dzieci' : 'Przenieś do Niebieskich')
+                              : (gameMode === 'holiday' ? 'Przydziel do Dzieci' : 'Przydziel do Niebieskich')}
+                          </span>
                         </button>
                       )}
 
@@ -4265,12 +6397,29 @@ export default function App() {
                           onClick={() => {
                             movePlayerToTeam(lobbyContextMenu.player, 'red');
                             setLobbyContextMenu(null);
-                            showFeedback(`${lobbyContextMenu.player} przydzielony do Drużyny Czerwonej!`, "success");
+                            showFeedback(
+                              gameMode === 'holiday'
+                                ? `${lobbyContextMenu.player} przydzielony do Grincha! 💚`
+                                : `${lobbyContextMenu.player} przydzielony do Drużyny Czerwonej!`,
+                              "success"
+                            );
                           }}
-                          className="w-full px-3 py-2 text-left text-xs font-bold text-red-400 hover:text-white hover:bg-red-600/30 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+                          className={`w-full px-3 py-2 text-left text-xs font-bold rounded-lg flex items-center gap-2 transition-colors cursor-pointer ${
+                            gameMode === 'holiday'
+                              ? 'text-lime-400 hover:text-white hover:bg-emerald-600/35'
+                              : 'text-red-400 hover:text-white hover:bg-red-600/30'
+                          }`}
                         >
-                          <Flame className="w-4 h-4 text-red-400 shrink-0" />
-                          <span>{lobbyContextMenu.source === 'blue' ? 'Przenieś do Czerwonych' : 'Przydziel do Czerwonych'}</span>
+                          {gameMode === 'holiday' ? (
+                            <Ghost className="w-4 h-4 text-lime-400 shrink-0" />
+                          ) : (
+                            <Flame className="w-4 h-4 text-red-400 shrink-0" />
+                          )}
+                          <span>
+                            {lobbyContextMenu.source === 'blue'
+                              ? (gameMode === 'holiday' ? 'Przenieś do Grincha' : 'Przenieś do Czerwonych')
+                              : (gameMode === 'holiday' ? 'Przydziel do Grincha' : 'Przydziel do Czerwonych')}
+                          </span>
                         </button>
                       )}
 
@@ -4304,17 +6453,25 @@ export default function App() {
                 )}
               </AnimatePresence>
 
-              {/* Team Mode Bottom Navigation Bar */}
-              <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-3 mt-2">
+              {/* Bottom Navigation Bar */}
+              <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-3 mt-6">
                 <button
                   onClick={() => {
-                    setHelpTab('teams');
+                    setHelpTab(gameMode === 'holiday' ? 'holiday' : 'teams');
                     setShowHelp(true);
                   }}
-                  className="w-full py-4 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all bg-gradient-to-r from-blue-600/20 via-purple-600/20 to-red-600/20 hover:from-blue-600/35 hover:to-red-600/35 border border-purple-500/40 text-white flex items-center justify-center gap-2 group shadow-xl active:scale-95 cursor-pointer"
+                  className={`w-full py-4 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all border text-white flex items-center justify-center gap-2 group shadow-xl active:scale-95 cursor-pointer ${
+                    gameMode === 'holiday'
+                      ? 'bg-gradient-to-r from-red-600/25 via-yellow-500/20 to-emerald-600/25 hover:from-red-600/40 hover:to-emerald-600/40 border-yellow-500/40'
+                      : 'bg-gradient-to-r from-blue-600/20 via-purple-600/20 to-red-600/20 hover:from-blue-600/35 hover:to-red-600/35 border-purple-500/40'
+                  }`}
                 >
-                  <Swords className="w-4 h-4 text-yellow-300 group-hover:scale-110 transition-transform" />
-                  <span>INSTRUKCJA GRY DRUŻYNOWEJ</span>
+                  {gameMode === 'holiday' ? (
+                    <Gift className="w-4 h-4 text-yellow-300 group-hover:scale-110 transition-transform" />
+                  ) : (
+                    <Swords className="w-4 h-4 text-yellow-300 group-hover:scale-110 transition-transform" />
+                  )}
+                  <span>{gameMode === 'holiday' ? 'INSTRUKCJA: DZIECI vs GRINCH' : 'INSTRUKCJA GRY DRUŻYNOWEJ'}</span>
                 </button>
                 <button
                   onClick={() => setGameState('stats')}
@@ -4331,7 +6488,7 @@ export default function App() {
                   <span>CO NOWEGO (PATCH NOTES)</span>
                 </button>
               </div>
-            </div>
+            </>
           )}
 
           <div className="mt-8 flex justify-center">
@@ -4352,7 +6509,11 @@ export default function App() {
             initial={{ scale: 2, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0, opacity: 0 }}
-            className="text-[15rem] font-black italic text-accent-red tracking-tighter drop-shadow-[0_0_50px_rgba(230,57,70,0.5)]"
+            className={`relative z-10 text-[15rem] font-black italic tracking-tighter ${
+              isHolidayActive
+                ? 'text-yellow-400 drop-shadow-[0_0_50px_rgba(220,38,38,0.65)]'
+                : 'text-accent-red drop-shadow-[0_0_50px_rgba(230,57,70,0.5)]'
+            }`}
          >
             {countdownValue > 0 ? countdownValue : "GO!"}
          </motion.div>
@@ -4360,9 +6521,15 @@ export default function App() {
             initial={{ width: 0 }}
             animate={{ width: "100%" }}
             transition={{ duration: 5 }}
-            className="absolute bottom-0 left-0 h-2 bg-accent-red"
+            className={`absolute bottom-0 left-0 h-2 z-10 ${
+              isHolidayActive
+                ? 'bg-gradient-to-r from-red-600 via-yellow-400 to-emerald-500'
+                : 'bg-accent-red'
+            }`}
          />
-         <div className="mt-12 text-[10px] font-black tracking-[1em] text-text-secondary uppercase opacity-50">
+         <div className={`relative z-10 mt-12 text-[10px] font-black tracking-[1em] uppercase ${
+           isHolidayActive ? 'text-emerald-200/80' : 'text-text-secondary opacity-50'
+         }`}>
             PRZECHODZENIE DO PANELU GRY...
          </div>
          {renderGlobalOverlays()}
@@ -4379,6 +6546,9 @@ export default function App() {
     const sortedByStreaks = (Object.entries(globalStats) as [string, UserStats][]).sort((a, b) => (b[1].maxStreak || 0) - (a[1].maxStreak || 0));
     const sortedByShields = (Object.entries(globalStats) as [string, UserStats][]).sort((a, b) => (b[1].totalShields || 0) - (a[1].totalShields || 0));
     const sortedByTeamMvp = (Object.entries(globalStats) as [string, UserStats][]).sort((a, b) => (b[1].teamMvp || 0) - (a[1].teamMvp || 0));
+    const sortedByHoliday = (Object.entries(globalStats) as [string, UserStats][])
+      .filter(([_, u]) => u.holidaySeasonKey === currentHolidaySeasonId && (u.holidayPoints || 0) > 0)
+      .sort((a, b) => (b[1].holidayPoints || 0) - (a[1].holidayPoints || 0) || b[1].points - a[1].points);
     const globalMaxLevel = Math.max(...(Object.values(globalStats) as UserStats[]).map(s => s.maxLevelReached || 0), 0);
 
     const handleReset = () => {
@@ -4470,7 +6640,8 @@ export default function App() {
               { id: 'masters', icon: Crown, label: 'MISTRZ', desc: 'Pierwsze odkrycia głównego hasła poziomu' },
               { id: 'streaks', icon: Flame, label: 'SERIE', desc: 'Najdłuższa seria wygranych rund z rzędu' },
               { id: 'shields', icon: ShieldCheck, label: 'TARCZE', desc: 'Łączna liczba zebranych tarcz ochronnych' },
-              { id: 'teamMvp', icon: Swords, label: 'MVP DRUŻYNY', desc: 'Tytuły MVP drużyny przyznawane najlepszym graczom Niebieskich i Czerwonych po zakończeniu meczu' }
+              { id: 'teamMvp', icon: Swords, label: 'MVP DRUŻYNY', desc: 'Tytuły MVP drużyny przyznawane najlepszym graczom Niebieskich i Czerwonych po zakończeniu meczu' },
+              { id: 'holiday', icon: Snowflake, label: 'ŚWIĄTECZNY', desc: 'Sezonowy ranking edycji świątecznej — wyłącznie gracz #1 otrzymuje ikonę Czapki Mikołaja!' }
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = statsTab === tab.id;
@@ -4480,7 +6651,7 @@ export default function App() {
                   onClick={() => setStatsTab(tab.id as any)}
                   className={`flex-1 min-w-[95px] flex flex-col items-center py-4 gap-1.5 rounded-xl transition-all relative group/tab cursor-pointer ${
                     isActive 
-                      ? 'bg-accent-red text-white shadow-lg' 
+                      ? (tab.id === 'holiday' ? 'bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 text-white shadow-lg' : 'bg-accent-red text-white shadow-lg')
                       : 'text-text-secondary hover:bg-white/5'
                   }`}
                 >
@@ -4566,6 +6737,7 @@ export default function App() {
                         {statsTab === 'streaks' && 'RANKING SERII'}
                         {statsTab === 'shields' && 'RANKING TARCOWNIKÓW'}
                         {statsTab === 'teamMvp' && 'RANKING MVP DRUŻYNY'}
+                        {statsTab === 'holiday' && `SEZONOWY RANKING ŚWIĄTECZNY (${currentHolidaySeasonId})`}
                       </span>
                       <span className="text-[10px] font-bold text-text-secondary/50 uppercase">TOP 50 GRACZY</span>
                     </div>
@@ -4577,10 +6749,35 @@ export default function App() {
                       {statsTab === 'streaks' && 'Rekordowa liczba rund wygranych z rzędu przez jednego gracza.'}
                       {statsTab === 'shields' && 'Łączna liczba tarcz zdobytych we wszystkich grach.'}
                       {statsTab === 'teamMvp' && 'Tytuły MVP drużyny przyznawane najlepszym graczom Niebieskich oraz Czerwonych po zakończeniu każdej gry.'}
+                      {statsTab === 'holiday' && 'Punkty zdobyte wyłącznie w trybie „Dzieci vs Grinch” podczas Edycji Świątecznej. Jedyna ikona Czapki Mikołaja trafia wyłącznie do lidera #1!'}
                     </p>
                   </div>
 
                   <div className="max-h-[600px] overflow-y-auto p-6 custom-scrollbar">
+                    {statsTab === 'holiday' && sortedByHoliday.length > 0 && (
+                      <div className="mb-4 p-4 rounded-2xl bg-gradient-to-r from-red-900/35 via-emerald-900/35 to-yellow-900/25 border border-yellow-400/40 flex items-center justify-between gap-4 shadow-lg">
+                        <div className="flex items-center gap-3">
+                          <div className="p-2.5 rounded-xl bg-black/40 border border-yellow-400/40">
+                            <SantaHatBadge className="w-7 h-7" />
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-black uppercase tracking-widest text-yellow-300">
+                              POSIADACZ CZAPKI MIKOŁAJA (#1 SEZONU)
+                            </div>
+                            <div className="text-xl font-black text-white">
+                              {sortedByHoliday[0][1].displayName || sortedByHoliday[0][0]}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-2xl font-mono font-black text-yellow-300">
+                            {sortedByHoliday[0][1].holidayPoints || 0}
+                          </div>
+                          <div className="text-[9px] font-black uppercase tracking-widest text-emerald-200/70">PKT ŚWIĄTECZNYCH</div>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 gap-3">
                       {(() => {
                         let data: [string, UserStats][] = [];
@@ -4598,10 +6795,19 @@ export default function App() {
                           colorClass = "text-amber-400"; 
                           valKey = "teamMvp"; 
                         }
+                        else if (statsTab === 'holiday') {
+                          data = sortedByHoliday;
+                          colorClass = "text-yellow-300";
+                          valKey = "holidayPoints";
+                        }
 
                         if (data.length === 0) return (
-                          <div className="py-24 text-center opacity-20 text-sm font-black uppercase tracking-widest">
-                            {statsTab === 'teamMvp' ? 'BRAK DANYCH (ZAGRAJ I WYGRAJ MECZ DRUŻYNOWY)' : 'BRAK DANYCH'}
+                          <div className="py-24 text-center opacity-30 text-sm font-black uppercase tracking-widest">
+                            {statsTab === 'teamMvp'
+                              ? 'BRAK DANYCH (ZAGRAJ I WYGRAJ MECZ DRUŻYNOWY)'
+                              : statsTab === 'holiday'
+                                ? 'BRAK DANYCH SEZONOWYCH (ZAGRAJ W EDYCJI ŚWIĄTECZNEJ)'
+                                : 'BRAK DANYCH'}
                           </div>
                         );
 
@@ -4611,11 +6817,18 @@ export default function App() {
                             animate={{ opacity: 1, x: 0 }}
                             transition={{ delay: idx * 0.02 }}
                             key={key} 
-                            className="flex items-center justify-between bg-bg-main/40 p-4 rounded-xl border border-white/5 hover:border-white/10 transition-all group"
+                            className={`flex items-center justify-between p-4 rounded-xl border transition-all group ${
+                              statsTab === 'holiday' && idx === 0
+                                ? 'bg-gradient-to-r from-red-950/55 via-emerald-950/55 to-black/60 border-yellow-400/50 shadow-[0_0_20px_rgba(250,204,21,0.18)]'
+                                : 'bg-bg-main/40 border-white/5 hover:border-white/10'
+                            }`}
                           >
                             <div className="flex items-center gap-6">
                               <span className={`text-sm font-black w-8 text-center ${idx < 3 ? colorClass : 'text-text-secondary/30'}`}>#{idx + 1}</span>
                               <div className="flex items-center gap-3">
+                                {statsTab === 'holiday' && idx === 0 && (
+                                  <SantaHatBadge className="w-6 h-6 shrink-0" />
+                                )}
                                 <UserBadges username={key} size="w-5 h-5" />
                                 <div className="flex flex-col">
                                   <span className={`font-bold text-lg transition-all ${idx < 3 ? 'text-white' : 'text-text-secondary'}`}>{item.displayName || key}</span>
@@ -4645,6 +6858,7 @@ export default function App() {
                                 {statsTab === 'streaks' && 'SERIA'}
                                 {statsTab === 'shields' && 'TARCZ'}
                                 {statsTab === 'teamMvp' && 'TYTUŁÓW MVP'}
+                                {statsTab === 'holiday' && 'PKT ŚWIĄT'}
                               </span>
                             </div>
                           </motion.div>
@@ -4670,6 +6884,573 @@ export default function App() {
   }
   // --- ROUND SUMMARY / LEADERBOARD SCREEN ---
   if (gameState === 'roundSummary') {
+    // HOLIDAY MODE SUMMARY VIEW (DZIECI vs GRINCH)
+    if (gameMode === 'holiday') {
+      const allStats = Object.values(teamPlayerStats) as TeamMemberStat[];
+      const childrenStats = allStats.filter(p => p.team === 'blue');
+      const grinchStats = allStats.filter(p => p.team === 'red');
+
+      const sortedChildren = [...childrenStats].sort((a, b) => b.points - a.points || b.wordsFound - a.wordsFound);
+      const sortedGrinch = [...grinchStats].sort((a, b) => b.points - a.points || b.wordsFound - a.wordsFound);
+
+      const childrenMvp: TeamMemberStat | null = (sortedChildren[0] && sortedChildren[0].points > 0) ? sortedChildren[0] : null;
+      const grinchMvp: TeamMemberStat | null = (sortedGrinch[0] && sortedGrinch[0].points > 0) ? sortedGrinch[0] : null;
+
+      const isHolidayWon = holidayWinner === 'children' || holidayWinner === 'grinch';
+
+      const getHolidayPlayerTeam = (username: string): 'children' | 'grinch' | 'spectator' => {
+        const u = username.toLowerCase();
+        if (blueTeam.some(p => p.toLowerCase() === u)) return 'children';
+        if (redTeam.some(p => p.toLowerCase() === u)) return 'grinch';
+        return 'spectator';
+      };
+
+      const roundContributors = foundWords.reduce((acc, fw) => {
+        acc[fw.user] = (acc[fw.user] || 0) + (fw.isCoal ? 0 : (fw.points || fw.word.length));
+        return acc;
+      }, {} as Record<string, number>);
+
+      const sortedRoundContributors = (Object.entries(roundContributors) as [string, number][])
+        .sort((a, b) => b[1] - a[1]);
+
+      const roundChildrenPoints = foundWords
+        .filter(fw => getHolidayPlayerTeam(fw.user) === 'children')
+        .reduce((acc, fw) => acc + (fw.isCoal ? 0 : (fw.points || fw.word.length)), 0);
+      const roundGrinchPoints = foundWords
+        .filter(fw => getHolidayPlayerTeam(fw.user) === 'grinch')
+        .reduce((acc, fw) => acc + (fw.isCoal ? 0 : (fw.points || fw.word.length)), 0);
+
+      const allSessionPlayers = Array.from(new Set([
+        ...blueTeam,
+        ...redTeam,
+        ...Object.keys(sessionScores)
+      ])).map(name => {
+        const stat = teamPlayerStats[name.toLowerCase()];
+        const pts = sessionScores[name] ?? (stat?.points || 0);
+        const words = stat?.wordsFound || 0;
+        const team = stat ? (stat.team === 'blue' ? 'children' : 'grinch') : getHolidayPlayerTeam(name);
+        return { username: name, points: pts, wordsFound: words, team };
+      }).filter(p => p.points > 0 || blueTeam.includes(p.username) || redTeam.includes(p.username))
+        .sort((a, b) => b.points - a.points || b.wordsFound - a.wordsFound);
+
+      return (
+        <div className="min-h-screen bg-bg-main text-text-primary font-sans flex flex-col items-center p-4 pt-12 pb-16 relative overflow-y-auto custom-scrollbar">
+          {isHolidayWon ? (
+            holidayWinner === 'children' ? (
+              <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[620px] h-[320px] bg-red-600/20 rounded-full blur-3xl pointer-events-none" />
+            ) : (
+              <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[620px] h-[320px] bg-emerald-600/25 rounded-full blur-3xl pointer-events-none" />
+            )
+          ) : (
+            <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[700px] h-[350px] bg-gradient-to-r from-red-600/15 via-yellow-500/10 to-emerald-600/15 rounded-full blur-3xl pointer-events-none" />
+          )}
+
+          <motion.div 
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="max-w-5xl w-full flex flex-col items-center z-10"
+          >
+            {/* Header */}
+            <div className="flex flex-col items-center text-center mb-6">
+              {isHolidayWon ? (
+                holidayWinner === 'children' ? (
+                  <>
+                    <div className="w-20 h-20 rounded-2xl bg-red-600/25 border-2 border-yellow-400/60 flex items-center justify-center text-yellow-300 mb-3 shadow-[0_0_30px_rgba(250,204,21,0.45)]">
+                      <Gift className="w-10 h-10 text-yellow-300 drop-shadow" />
+                    </div>
+                    <h2 className="text-4xl md:text-5xl font-black italic tracking-tighter text-yellow-300 uppercase drop-shadow-[0_0_20px_rgba(239,68,68,0.6)]">
+                      🎄 DZIECI URATOWAŁY ŚWIĘTA!
+                    </h2>
+                    <p className="text-red-300 font-bold tracking-widest text-xs uppercase mt-1">
+                      🎁 ZEBRANO {HOLIDAY_PRESENT_TARGET} / {HOLIDAY_PRESENT_TARGET} PREZENTÓW W RUNDZIE {teamRound}!
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="w-20 h-20 rounded-2xl bg-emerald-600/25 border-2 border-lime-400/60 flex items-center justify-center text-lime-300 mb-3 shadow-[0_0_30px_rgba(34,197,94,0.45)]">
+                      <Ghost className="w-10 h-10 text-lime-300 drop-shadow" />
+                    </div>
+                    <h2 className="text-4xl md:text-5xl font-black italic tracking-tighter text-lime-300 uppercase drop-shadow-[0_0_20px_rgba(34,197,94,0.6)]">
+                      💚 GRINCH PRZEJĄŁ ŚWIĘTA!
+                    </h2>
+                    <p className="text-emerald-300 font-bold tracking-widest text-xs uppercase mt-1">
+                      😈 GRINCH ZGARNĄŁ {HOLIDAY_PRESENT_TARGET} / {HOLIDAY_PRESENT_TARGET} PREZENTÓW W RUNDZIE {teamRound}!
+                    </p>
+                  </>
+                )
+              ) : (
+                <>
+                  <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-red-600/25 via-yellow-500/20 to-emerald-600/25 border-2 border-yellow-500/50 flex items-center justify-center text-yellow-300 mb-3 shadow-[0_0_30px_rgba(234,179,8,0.35)]">
+                    <Gift className="w-10 h-10 text-yellow-300 drop-shadow" />
+                  </div>
+                  <h2 className="text-3xl md:text-5xl font-black italic tracking-tighter text-white uppercase drop-shadow-[0_0_25px_rgba(255,255,255,0.35)]">
+                    KONIEC RUNDY {teamRound} — WALKA O PREZENTY TRWA!
+                  </h2>
+                  <p className="text-yellow-400 font-black tracking-widest text-xs uppercase mt-1 flex items-center gap-2 flex-wrap justify-center">
+                    <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
+                    NIKT NIE ZEBRAŁ JESZCZE {HOLIDAY_PRESENT_TARGET} PREZENTÓW. WYNIK I NIEZALEŻNE LINY PRZECHODZĄ DO RUNDY {teamRound + 1}!
+                    <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
+                  </p>
+                </>
+              )}
+            </div>
+
+            {/* Presents Score & Dual Santa Ropes Carry-Over Banner */}
+            <div className="w-full bg-bg-card border border-yellow-500/30 rounded-2xl p-4 shadow-xl mb-6 flex flex-col gap-3 relative overflow-hidden">
+              <div className="flex flex-wrap justify-between items-center gap-2 text-xs font-black uppercase">
+                <span className="text-red-300 font-mono flex items-center gap-1.5">
+                  🎁 DZIECI: {holidayPresents.children} / {HOLIDAY_PRESENT_TARGET}
+                </span>
+                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                  isHolidayWon 
+                    ? 'bg-yellow-500/20 text-yellow-300 border border-yellow-500/30' 
+                    : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 animate-pulse'
+                }`}>
+                  {isHolidayWon
+                    ? 'WYNIK KOŃCOWY'
+                    : `🎅 LINY: 🎄 ${holidayTracks.children}/${SANTA_TRACK_THRESHOLD} • 💚 ${holidayTracks.grinch}/${SANTA_TRACK_THRESHOLD} • RUNDA ${teamRound + 1}`}
+                </span>
+                <span className="text-lime-300 font-mono flex items-center gap-1.5">
+                  😈 GRINCH: {holidayPresents.grinch} / {HOLIDAY_PRESENT_TARGET}
+                </span>
+              </div>
+
+              {!isHolidayWon && pendingHolidayPresents.length > 0 && (
+                <div className="bg-yellow-500/15 border border-yellow-400/40 rounded-xl px-3 py-2 text-[10px] font-black uppercase tracking-wider text-yellow-200 flex items-center justify-center gap-2 flex-wrap">
+                  <Gift className="w-3.5 h-3.5 text-yellow-300" />
+                  <span>
+                    PREZENTY PRZECHODZĄCE NA START RUNDY {teamRound + 1} (10s + 50% LITER):
+                  </span>
+                  {pendingHolidayPresents.filter(t => t === 'children').length > 0 && (
+                    <span className="bg-red-600/40 border border-red-400/50 text-red-200 px-2 py-0.5 rounded-full">
+                      🎄 DZIECI ×{pendingHolidayPresents.filter(t => t === 'children').length}
+                    </span>
+                  )}
+                  {pendingHolidayPresents.filter(t => t === 'grinch').length > 0 && (
+                    <span className="bg-emerald-600/40 border border-emerald-400/50 text-lime-200 px-2 py-0.5 rounded-full">
+                      💚 GRINCH ×{pendingHolidayPresents.filter(t => t === 'grinch').length}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-black/40 border border-red-500/25 rounded-xl p-2.5 flex items-center gap-1.5">
+                  {Array.from({ length: HOLIDAY_PRESENT_TARGET }).map((_, i) => (
+                    <div
+                      key={`ch-gift-${i}`}
+                      className={`h-3 flex-1 rounded-sm transition-all ${
+                        i < holidayPresents.children
+                          ? 'bg-gradient-to-r from-red-500 to-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.5)]'
+                          : 'bg-white/10'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <div className="bg-black/40 border border-emerald-500/25 rounded-xl p-2.5 flex items-center gap-1.5">
+                  {Array.from({ length: HOLIDAY_PRESENT_TARGET }).map((_, i) => (
+                    <div
+                      key={`gr-gift-${i}`}
+                      className={`h-3 flex-1 rounded-sm transition-all ${
+                        i < holidayPresents.grinch
+                          ? 'bg-gradient-to-r from-emerald-500 to-lime-400 shadow-[0_0_8px_rgba(132,204,22,0.5)]'
+                          : 'bg-white/10'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* MVP Cards */}
+            <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+              <div className="bg-gradient-to-br from-red-950/45 to-red-900/15 border-2 border-red-500/40 rounded-2xl p-5 shadow-2xl relative overflow-hidden backdrop-blur-md">
+                <div className="absolute top-3 right-3 opacity-20">
+                  <Gift className="w-20 h-20 text-yellow-400" />
+                </div>
+                <div className="flex items-center gap-2 mb-2">
+                  <Crown className="w-5 h-5 text-yellow-400 drop-shadow" />
+                  <span className="text-xs font-black tracking-widest text-red-300 uppercase">
+                    LIDER DRUŻYNY DZIECI
+                  </span>
+                </div>
+                {childrenMvp ? (
+                  <div>
+                    <h3 className="text-2xl md:text-3xl font-black italic text-white tracking-tight truncate">
+                      {childrenMvp.username}
+                    </h3>
+                    <div className="flex items-center gap-3 mt-2">
+                      <span className="px-2.5 py-1 bg-red-500/25 text-yellow-200 font-mono font-black text-xs rounded-lg border border-yellow-400/35">
+                        +{childrenMvp.points} PKT
+                      </span>
+                      <span className="text-xs font-bold text-white/50 uppercase">
+                        {childrenMvp.wordsFound} {childrenMvp.wordsFound === 1 ? 'HASŁO' : 'HASEŁ'}
+                      </span>
+                    </div>
+                    {!isHolidayWon && (
+                      <p className="text-[10px] font-black text-cyan-300 uppercase tracking-wider mt-2">
+                        ❄️ Aktywny MVP w rundzie {teamRound + 1} (komenda !snow)
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="py-2 flex flex-col gap-1">
+                    <h3 className="text-xl md:text-2xl font-black italic text-white/40 tracking-tight">
+                      BRAK LIDERA
+                    </h3>
+                    <p className="text-xs font-bold text-white/50 uppercase tracking-wider">
+                      Żaden gracz Dzieci nie zdobył jeszcze punktów (0 PKT)
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-gradient-to-br from-emerald-950/45 to-emerald-900/15 border-2 border-emerald-500/40 rounded-2xl p-5 shadow-2xl relative overflow-hidden backdrop-blur-md">
+                <div className="absolute top-3 right-3 opacity-20">
+                  <Ghost className="w-20 h-20 text-lime-400" />
+                </div>
+                <div className="flex items-center gap-2 mb-2">
+                  <Crown className="w-5 h-5 text-yellow-400 drop-shadow" />
+                  <span className="text-xs font-black tracking-widest text-lime-300 uppercase">
+                    LIDER DRUŻYNY GRINCHA
+                  </span>
+                </div>
+                {grinchMvp ? (
+                  <div>
+                    <h3 className="text-2xl md:text-3xl font-black italic text-white tracking-tight truncate">
+                      {grinchMvp.username}
+                    </h3>
+                    <div className="flex items-center gap-3 mt-2">
+                      <span className="px-2.5 py-1 bg-emerald-500/25 text-lime-200 font-mono font-black text-xs rounded-lg border border-lime-400/35">
+                        +{grinchMvp.points} PKT
+                      </span>
+                      <span className="text-xs font-bold text-white/50 uppercase">
+                        {grinchMvp.wordsFound} {grinchMvp.wordsFound === 1 ? 'HASŁO' : 'HASEŁ'}
+                      </span>
+                    </div>
+                    {!isHolidayWon && (
+                      <p className="text-[10px] font-black text-cyan-300 uppercase tracking-wider mt-2">
+                        ❄️ Aktywny MVP w rundzie {teamRound + 1} (komenda !snow)
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="py-2 flex flex-col gap-1">
+                    <h3 className="text-xl md:text-2xl font-black italic text-white/40 tracking-tight">
+                      BRAK LIDERA
+                    </h3>
+                    <p className="text-xs font-bold text-white/50 uppercase tracking-wider">
+                      Żaden gracz Grincha nie zdobył jeszcze punktów (0 PKT)
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Side-by-Side Tables */}
+            <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+              <div className="bg-bg-card border border-border-color rounded-2xl overflow-hidden shadow-2xl flex flex-col">
+                <div className="p-5 bg-neutral-900/60 border-b border-border-color flex justify-between items-center">
+                  <div className="flex flex-col">
+                    <span className="text-xs font-black tracking-widest uppercase text-text-secondary">
+                      WYNIK RUNDY {teamRound}
+                    </span>
+                    <div className="flex items-center gap-2 mt-1">
+                      <span className="text-[10px] font-mono font-bold text-red-400">
+                        DZIECI: +{roundChildrenPoints} pkt
+                      </span>
+                      <span className="text-white/20">•</span>
+                      <span className="text-[10px] font-mono font-bold text-lime-400">
+                        GRINCH: +{roundGrinchPoints} pkt
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[8px] font-bold text-text-secondary uppercase">ODGADNIĘTO</p>
+                    <p className="text-sm font-black text-yellow-400">{foundWords.length}/{possibleAnswers.length}</p>
+                  </div>
+                </div>
+
+                <div className="max-h-[300px] min-h-[200px] overflow-y-auto p-4 space-y-2 custom-scrollbar">
+                  {sortedRoundContributors.length > 0 ? (
+                    sortedRoundContributors.map(([user, points], index) => {
+                      const team = getHolidayPlayerTeam(user);
+                      return (
+                        <motion.div 
+                          initial={{ x: -20, opacity: 0 }}
+                          animate={{ x: 0, opacity: 1 }}
+                          transition={{ delay: index * 0.04 }}
+                          key={`holiday-round-${user}`} 
+                          className={`flex items-center justify-between p-3 rounded-xl border transition-all ${
+                            team === 'children' 
+                              ? 'bg-red-950/25 border-red-500/30' 
+                              : team === 'grinch'
+                                ? 'bg-emerald-950/25 border-emerald-500/30'
+                                : 'bg-bg-main/50 border-border-color'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className={`w-5 text-[10px] font-black ${index === 0 ? 'text-yellow-400' : 'text-text-secondary'}`}>
+                              #{index + 1}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {team === 'children' ? (
+                                <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-yellow-200 border border-yellow-400/30 text-[8px] font-black uppercase tracking-wider">
+                                  DZIECI
+                                </span>
+                              ) : team === 'grinch' ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-lime-200 border border-lime-400/30 text-[8px] font-black uppercase tracking-wider">
+                                  GRINCH
+                                </span>
+                              ) : null}
+                              <UserBadges username={user} size="w-3.5 h-3.5" />
+                              <span className="font-bold text-sm text-white">{user}</span>
+                            </div>
+                          </div>
+                          <span className={`font-black font-mono text-sm ${team === 'children' ? 'text-yellow-300' : team === 'grinch' ? 'text-lime-400' : 'text-accent-red'}`}>
+                            +{points} pkt
+                          </span>
+                        </motion.div>
+                      );
+                    })
+                  ) : (
+                    <div className="py-12 text-center opacity-30 text-[10px] font-black uppercase tracking-widest">
+                      Brak odgadniętych haseł w tej rundzie
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-bg-card border border-border-color rounded-2xl overflow-hidden shadow-2xl flex flex-col">
+                <div className="p-5 bg-emerald-950/30 border-b border-border-color flex justify-between items-center">
+                  <div className="flex flex-col">
+                    <span className="text-xs font-black tracking-widest uppercase text-yellow-300">
+                      KLASYFIKACJA CAŁEGO MECZU (SESJA)
+                    </span>
+                    <div className="flex items-center gap-2 mt-1">
+                      <span className="text-[10px] font-mono font-bold text-red-400">
+                        DZIECI: {holidayPresents.children} 🎁
+                      </span>
+                      <span className="text-white/20">•</span>
+                      <span className="text-[10px] font-mono font-bold text-lime-400">
+                        GRINCH: {holidayPresents.grinch} 🎁
+                      </span>
+                    </div>
+                  </div>
+                  <Gift className="w-5 h-5 text-yellow-300" />
+                </div>
+
+                <div className="max-h-[300px] min-h-[200px] overflow-y-auto p-4 space-y-2 custom-scrollbar">
+                  {allSessionPlayers.length > 0 ? (
+                    allSessionPlayers.map((player, index) => (
+                      <motion.div 
+                        initial={{ x: 20, opacity: 0 }}
+                        animate={{ x: 0, opacity: 1 }}
+                        transition={{ delay: index * 0.04 }}
+                        key={`holiday-session-${player.username}`} 
+                        className={`flex items-center justify-between p-3 rounded-xl border transition-all ${
+                          player.team === 'children'
+                            ? 'bg-red-950/25 border-red-500/30'
+                            : player.team === 'grinch'
+                              ? 'bg-emerald-950/25 border-emerald-500/30'
+                              : 'bg-bg-main/50 border-white/10'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <span className={`w-5 text-[10px] font-black ${index === 0 ? 'text-yellow-400' : 'text-text-secondary'}`}>
+                            #{index + 1}
+                          </span>
+                          <div className="flex flex-col">
+                            <div className="flex items-center gap-2">
+                              {player.team === 'children' ? (
+                                <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-yellow-200 border border-yellow-400/30 text-[8px] font-black uppercase tracking-wider">
+                                  DZIECI
+                                </span>
+                              ) : player.team === 'grinch' ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-lime-200 border border-lime-400/30 text-[8px] font-black uppercase tracking-wider">
+                                  GRINCH
+                                </span>
+                              ) : null}
+                              <UserBadges username={player.username} size="w-3.5 h-3.5" />
+                              <span className="font-bold text-sm text-white">{player.username}</span>
+                            </div>
+                            {player.wordsFound > 0 && (
+                              <span className="text-[9px] font-bold text-white/40 uppercase mt-0.5 ml-0.5">
+                                {player.wordsFound} {player.wordsFound === 1 ? 'hasło' : 'haseł'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span className={`font-black font-mono text-sm ${player.team === 'children' ? 'text-yellow-300' : player.team === 'grinch' ? 'text-lime-400' : 'text-white'}`}>
+                          {player.points} pkt
+                        </span>
+                      </motion.div>
+                    ))
+                  ) : (
+                    <div className="py-12 text-center opacity-30 text-[10px] font-black uppercase tracking-widest">
+                      Brak punktów w meczu
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Word Breakdown Toggle */}
+            <div className="w-full max-w-5xl mb-6 flex flex-col gap-3">
+              <button 
+                onClick={() => setShowRoundWords(!showRoundWords)}
+                className="w-full bg-white/5 border border-white/10 hover:bg-white/10 text-white py-3.5 rounded-xl font-bold tracking-widest uppercase transition-all flex items-center justify-center gap-2 text-xs shadow-lg group cursor-pointer"
+              >
+                <Lightbulb className={`w-4 h-4 transition-colors ${showRoundWords ? 'text-yellow-400' : 'text-text-secondary group-hover:text-yellow-400'}`} />
+                {showRoundWords ? 'UKRYJ HASŁA RUNDY' : 'POKAŻ HASŁA RUNDY'}
+              </button>
+
+              {showRoundWords && (
+                <motion.div 
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="bg-bg-card border border-border-color p-6 rounded-2xl shadow-2xl w-full"
+                >
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                    {possibleAnswers.map(word => {
+                      const found = foundWords.find(fw => fw.word === word);
+                      const solverTeam = found ? getHolidayPlayerTeam(found.user) : null;
+                      return (
+                        <div
+                          key={word}
+                          className={`p-3 rounded-xl border flex flex-col items-center justify-between min-h-[72px] relative overflow-hidden transition-all ${
+                            found
+                              ? solverTeam === 'children'
+                                ? 'bg-red-950/45 border-2 border-yellow-400/75 text-yellow-100'
+                                : solverTeam === 'grinch'
+                                  ? 'bg-emerald-950/45 border-2 border-lime-400/75 text-lime-100'
+                                  : 'bg-green-950/40 border-2 border-green-500/60 text-green-300'
+                              : 'bg-white/5 border-white/10 text-white/30'
+                          }`}
+                        >
+                          <div className="w-full flex items-center justify-between mb-1">
+                            {found ? (
+                              <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${
+                                solverTeam === 'children'
+                                  ? 'bg-red-500/30 text-yellow-200'
+                                  : solverTeam === 'grinch'
+                                    ? 'bg-emerald-500/30 text-lime-200'
+                                    : 'bg-green-500/20 text-green-300'
+                              }`}>
+                                {solverTeam === 'children' ? 'DZIECI' : solverTeam === 'grinch' ? 'GRINCH' : 'GRACZ'}
+                              </span>
+                            ) : (
+                              <span className="text-[8px] font-black uppercase tracking-widest text-white/30">
+                                NIEODKRYTE
+                              </span>
+                            )}
+                          </div>
+                          <span className={`text-sm font-black font-mono tracking-tight text-center truncate max-w-full ${found ? 'text-white' : 'text-white/40'}`}>
+                            {word}
+                          </span>
+                          {found ? (
+                            <div className="w-full mt-1.5 pt-1 border-t border-white/10 flex items-center justify-between text-[9px] font-bold">
+                              <span className="truncate max-w-[90px]">{found.user}</span>
+                              <span className="font-mono font-black text-yellow-400 shrink-0">+{found.points} pkt</span>
+                            </div>
+                          ) : (
+                            <div className="w-full mt-1 text-[8px] text-white/20 text-center font-mono">
+                              {word.length} LIT.
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              )}
+            </div>
+
+            {/* Action Buttons */}
+            <div className="w-full max-w-xl space-y-3">
+              {!isHolidayWon ? (
+                <button 
+                  onClick={nextHolidayRound}
+                  className="w-full bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 hover:from-red-500 hover:to-emerald-500 text-white py-4 rounded-xl font-black tracking-[0.2em] uppercase transition-all shadow-[0_0_25px_rgba(250,204,21,0.4)] active:scale-95 flex items-center justify-center gap-3 text-sm cursor-pointer"
+                >
+                  <FastForward className="w-5 h-5 text-yellow-200" />
+                  NASTĘPNA RUNDA {teamRound + 1} (PREZENTY ZOSTAŁY ➔)
+                </button>
+              ) : (
+                <button 
+                  disabled={!isConnected}
+                  onClick={startHolidayGame}
+                  className={`w-full py-4 rounded-xl font-black tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2 text-sm ${
+                    isConnected
+                      ? 'bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 hover:from-red-500 hover:to-emerald-500 text-white cursor-pointer'
+                      : 'bg-neutral-800 text-neutral-600 opacity-50 cursor-not-allowed'
+                  }`}
+                >
+                  <Gift className="w-5 h-5 text-yellow-200" />
+                  {isConnected ? "ZAGRAJ JESZCZE RAZ (START OD RUNDY 1)" : "POŁĄCZ BOTA Z TWITCH, ABY ZAGRAĆ PONOWNIE"}
+                </button>
+              )}
+
+              <button 
+                onClick={() => {
+                  setGameState('lobby');
+                  setFoundWords([]);
+                  setShowRoundWords(false);
+                  setSessionScores({});
+                  setLevelIndex(0);
+                  setTimeLeft(INITIAL_TIME);
+                  setHints({});
+                  setTeamRound(1);
+                  setTeamScores({ blue: 0, red: 0 });
+                  setTeamPlayerStats({});
+                  setHolidayTracks({ children: 0, grinch: 0 });
+                  holidayTracksRef.current = { children: 0, grinch: 0 };
+                  setHolidayPresents({ children: 0, grinch: 0 });
+                  holidayPresentsRef.current = { children: 0, grinch: 0 };
+                  setActiveHolidayPresents([]);
+                  activeHolidayPresentsRef.current = [];
+                  setPendingHolidayPresents([]);
+                  pendingHolidayPresentsRef.current = [];
+                  setHolidayCoalWord(null);
+                  holidayCoalWordRef.current = null;
+                  holidayCoalRoundRef.current = -1;
+                  setHolidayWinner(null);
+                  holidayWinnerRef.current = null;
+                  setHolidayLastEvent(null);
+                  setHolidaySnowflakes({ children: 0, grinch: 0 });
+                  holidaySnowflakesRef.current = { children: 0, grinch: 0 };
+                  setHolidaySnowballs({ children: 0, grinch: 0 });
+                  holidaySnowballsRef.current = { children: 0, grinch: 0 };
+                  setActiveSnowflakes([]);
+                  activeSnowflakesRef.current = [];
+                  nextSnowflakeSpawnAtRef.current = 0;
+                  setHolidaySnowFrozenWords([]);
+                  holidaySnowFrozenWordsRef.current = [];
+                  setHolidayRoundMvps({ children: null, grinch: null });
+                  holidayRoundMvpsRef.current = { children: null, grinch: null };
+                  setHolidaySnowNotice(null);
+                  holidaySnowNoticeRef.current = null;
+                  matchEndingRef.current = false;
+                }}
+                className="w-full bg-white/5 hover:bg-white/10 text-white border border-white/10 py-3.5 rounded-xl font-black tracking-widest text-xs uppercase transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Users className="w-4 h-4 text-yellow-400" />
+                POWRÓT DO LOBBY DRUŻYN
+              </button>
+
+              <button 
+                onClick={exitToLobby}
+                className="w-full bg-neutral-800 hover:bg-neutral-700 text-white/60 hover:text-white py-3 rounded-xl font-bold tracking-widest text-[10px] uppercase transition-all cursor-pointer"
+              >
+                MENU GŁÓWNE
+              </button>
+            </div>
+          </motion.div>
+          {renderGlobalOverlays()}
+        </div>
+      );
+    }
+
     // TEAM MODE SUMMARY VIEW
     if (gameMode === 'teams') {
       const allStats = Object.values(teamPlayerStats) as TeamMemberStat[];
@@ -5489,18 +8270,22 @@ export default function App() {
   // --- GAME ENDED SCREEN (Fallback) ---
   if (gameState === 'ended') {
     return (
-      <div className="h-screen bg-bg-main text-text-primary font-sans flex flex-col items-center justify-center p-6 text-center">
+      <div className="h-screen bg-bg-main text-text-primary font-sans flex flex-col items-center justify-center p-6 text-center relative overflow-hidden">
          <motion.div 
             initial={{ scale: 0.8, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
-            className="max-w-md w-full"
+            className="max-w-md w-full relative z-10"
          >
-            <AlertCircle className="w-20 h-20 text-accent-red mx-auto mb-6" />
+            <AlertCircle className={`w-20 h-20 mx-auto mb-6 ${isHolidayActive ? 'text-yellow-400' : 'text-accent-red'}`} />
             <h1 className="text-5xl font-black italic tracking-tighter mb-2">KONIEC GRY</h1>
-            <p className="text-accent-red font-black tracking-[0.3em] uppercase mb-8 text-sm">ZAKOŃCZONO NA POZIOMIE {levelIndex + 1}</p>
+            <p className={`font-black tracking-[0.3em] uppercase mb-8 text-sm ${isHolidayActive ? 'text-emerald-400' : 'text-accent-red'}`}>ZAKOŃCZONO NA POZIOMIE {levelIndex + 1}</p>
             <button 
               onClick={() => setGameState('lobby')}
-              className="w-full bg-white text-bg-main py-4 rounded-xl font-black tracking-[0.2em] uppercase hover:bg-accent-red hover:text-white transition-all active:scale-95"
+              className={`w-full py-4 rounded-xl font-black tracking-[0.2em] uppercase transition-all active:scale-95 ${
+                isHolidayActive
+                  ? 'bg-gradient-to-r from-red-600 via-red-700 to-emerald-700 text-white border border-yellow-400/60 hover:brightness-110 shadow-[0_0_25px_rgba(250,204,21,0.25)]'
+                  : 'bg-white text-bg-main hover:bg-accent-red hover:text-white'
+              }`}
             >
               POWRÓT DO LOBBY
             </button>
@@ -5513,14 +8298,225 @@ export default function App() {
   const masterWordFound = foundWords.some(fw => fw.word === currentLevel.masterWord);
   const decoyItems = shuffledLetters.filter(l => l.isDecoy);
   const hiddenItems = shuffledLetters.filter(l => l.isHidden);
+  const isArenaMode = gameMode === 'teams' || gameMode === 'holiday';
 
   return (
-    <div className="h-screen bg-bg-main text-text-primary font-sans flex flex-col overflow-hidden items-center">
+    <div className="h-screen bg-bg-main text-text-primary font-sans flex flex-col overflow-hidden items-center relative">
       
+      {/* HOLIDAY ARENA BAR (DZIECI vs GRINCH - DWIE NIEZALEŻNE LINY OD MIKOŁAJA) */}
+      {gameMode === 'holiday' && (
+        <div className="w-full max-w-7xl mx-auto px-4 pt-2 pb-1 z-40 shrink-0">
+          <div className="bg-[#091A12]/90 border border-yellow-500/40 rounded-xl p-2 md:p-2.5 backdrop-blur-xl shadow-2xl flex flex-col gap-1.5 relative overflow-hidden">
+            {/* Top Status Header */}
+            <div className="flex items-center justify-between px-2">
+              {/* Dzieci Info */}
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-red-600/35 border border-yellow-400/60 flex items-center justify-center text-yellow-300 font-black shadow-[0_0_15px_rgba(239,68,68,0.45)]">
+                  <Gift className="w-5 h-5 text-yellow-300" />
+                </div>
+                <div className="flex flex-col text-left">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-black text-red-300 text-sm tracking-wider uppercase drop-shadow-[0_0_8px_rgba(239,68,68,0.5)]">
+                      🎄 DZIECI
+                    </span>
+                    <span className="bg-red-500/25 text-yellow-200 border border-yellow-400/50 text-[10px] font-black px-2 py-0.5 rounded-full font-mono shadow-[0_0_10px_rgba(250,204,21,0.3)]">
+                      🎁 {holidayPresents.children} / {HOLIDAY_PRESENT_TARGET}
+                    </span>
+                    <span
+                      className={`text-[10px] font-black px-2 py-0.5 rounded-full font-mono border ${
+                        holidaySnowballs.children > 0
+                          ? 'bg-cyan-500/25 text-cyan-200 border-cyan-300/60 shadow-[0_0_10px_rgba(34,211,238,0.4)] animate-pulse'
+                          : 'bg-white/5 text-cyan-200/80 border-cyan-400/30'
+                      }`}
+                      title={`Płatki śniegu: ${holidaySnowflakes.children}/${SNOWFLAKES_PER_SNOWBALL} • Śnieżki do !snow: ${holidaySnowballs.children}`}
+                    >
+                      ❄️ {holidaySnowflakes.children}/{SNOWFLAKES_PER_SNOWBALL} • ⚪ {holidaySnowballs.children}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px] font-bold text-white/55 uppercase flex-wrap">
+                    <span>{blueTeam.length} GRACZY</span>
+                    <span>•</span>
+                    <span className="text-yellow-300 font-mono font-bold">
+                      ← LINA: {holidayTracks.children} / {SANTA_TRACK_THRESHOLD}
+                    </span>
+                    <span>•</span>
+                    <span className="text-cyan-300 font-black flex items-center gap-1">
+                      👑 MVP: {holidayRoundMvps.children ? holidayRoundMvps.children : (teamRound === 1 ? 'od 2. rundy' : 'BRAK')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Center Santa Info & Active Event */}
+              <div className="hidden md:flex flex-col items-center">
+                <div className="flex items-center gap-1.5 text-[9px] font-black tracking-widest uppercase text-yellow-300/90">
+                  <span>🎅 MIKOŁAJ PO ŚRODKU • DWIE NIEZALEŻNE LINY ({SANTA_TRACK_THRESHOLD} PKT = PREZENT)</span>
+                </div>
+                {holidayLastEvent && (
+                  <motion.div
+                    key={`${holidayLastEvent.user}-${holidayLastEvent.word}-${holidayLastEvent.amount}-${holidayLastEvent.isCoal ? 'coal' : 'ok'}`}
+                    initial={{ scale: 0.85, opacity: 0, y: -4 }}
+                    animate={{ scale: 1, opacity: 1, y: 0 }}
+                    className={`text-[10px] font-black tracking-wider uppercase mt-0.5 flex items-center gap-1 ${
+                      holidayLastEvent.isCoal
+                        ? 'text-stone-300'
+                        : holidayLastEvent.team === 'children'
+                          ? 'text-yellow-300'
+                          : 'text-lime-300'
+                    }`}
+                  >
+                    {holidayLastEvent.isCoal ? (
+                      <span>
+                        🪨 [{holidayLastEvent.team === 'children' ? 'DZIECI' : 'GRINCH'}] {holidayLastEvent.user} TRAFIŁ WĘGIEL ("{holidayLastEvent.word}"){holidayLastEvent.amount > 0 ? ` -${holidayLastEvent.amount} PKT` : ' (LINA NA 0)'}
+                      </span>
+                    ) : holidayLastEvent.wasPresent ? (
+                      <span>
+                        🎁 [{holidayLastEvent.team === 'children' ? 'DZIECI' : 'GRINCH'}] {holidayLastEvent.user} ZGARNIA PREZENT "{holidayLastEvent.word}"!
+                      </span>
+                    ) : holidayLastEvent.queuedPresent ? (
+                      <span>
+                        ⏳ [{holidayLastEvent.team === 'children' ? 'DZIECI' : 'GRINCH'}] BRAK WOLNEGO POLA — PREZENT PRZECHODZI NA NASTĘPNĄ RUNDĘ!
+                      </span>
+                    ) : (
+                      <span>
+                        {holidayLastEvent.team === 'children' ? '◄' : '►'} +{holidayLastEvent.amount} NA LINIE {holidayLastEvent.team === 'children' ? 'DZIECI' : 'GRINCHA'} ("{holidayLastEvent.word}") OD {holidayLastEvent.user}
+                      </span>
+                    )}
+                  </motion.div>
+                )}
+              </div>
+
+              {/* Grinch Info */}
+              <div className="flex items-center gap-3 flex-row-reverse text-right">
+                <div className="w-8 h-8 rounded-lg bg-emerald-600/35 border border-lime-400/60 flex items-center justify-center text-lime-300 font-black shadow-[0_0_15px_rgba(34,197,94,0.45)]">
+                  <Ghost className="w-5 h-5 text-lime-300" />
+                </div>
+                <div className="flex flex-col items-end">
+                  <div className="flex items-center gap-2 flex-row-reverse flex-wrap">
+                    <span className="font-black text-lime-300 text-sm tracking-wider uppercase drop-shadow-[0_0_8px_rgba(34,197,94,0.5)]">
+                      💚 GRINCH
+                    </span>
+                    <span className="bg-emerald-500/25 text-lime-200 border border-lime-400/50 text-[10px] font-black px-2 py-0.5 rounded-full font-mono shadow-[0_0_10px_rgba(132,204,22,0.3)]">
+                      🎁 {holidayPresents.grinch} / {HOLIDAY_PRESENT_TARGET}
+                    </span>
+                    <span
+                      className={`text-[10px] font-black px-2 py-0.5 rounded-full font-mono border ${
+                        holidaySnowballs.grinch > 0
+                          ? 'bg-cyan-500/25 text-cyan-200 border-cyan-300/60 shadow-[0_0_10px_rgba(34,211,238,0.4)] animate-pulse'
+                          : 'bg-white/5 text-cyan-200/80 border-cyan-400/30'
+                      }`}
+                      title={`Płatki śniegu: ${holidaySnowflakes.grinch}/${SNOWFLAKES_PER_SNOWBALL} • Śnieżki do !snow: ${holidaySnowballs.grinch}`}
+                    >
+                      ❄️ {holidaySnowflakes.grinch}/{SNOWFLAKES_PER_SNOWBALL} • ⚪ {holidaySnowballs.grinch}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px] font-bold text-white/55 uppercase flex-wrap justify-end">
+                    <span className="text-cyan-300 font-black flex items-center gap-1">
+                      👑 MVP: {holidayRoundMvps.grinch ? holidayRoundMvps.grinch : (teamRound === 1 ? 'od 2. rundy' : 'BRAK')}
+                    </span>
+                    <span>•</span>
+                    <span className="text-lime-300 font-mono font-bold">
+                      LINA: {holidayTracks.grinch} / {SANTA_TRACK_THRESHOLD} →
+                    </span>
+                    <span>•</span>
+                    <span>{redTeam.length} GRACZY</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Dual Independent Ropes Extending Outward from Center Santa (0 -> 15) */}
+            <div className="relative w-full h-6 bg-neutral-950 rounded-xl border border-yellow-500/30 overflow-hidden shadow-[inset_0_2px_8px_rgba(0,0,0,0.85)] flex items-center">
+              {/* Children's Independent Rope (Center -> Left) */}
+              <div 
+                className="absolute right-1/2 top-0 bottom-0 bg-gradient-to-l from-yellow-400 via-red-500 to-red-700 transition-all duration-300 shadow-[0_0_18px_rgba(239,68,68,0.65)]"
+                style={{ width: `${(Math.min(SANTA_TRACK_THRESHOLD, holidayTracks.children) / SANTA_TRACK_THRESHOLD) * 50}%` }}
+              />
+              {/* Grinch's Independent Rope (Center -> Right) */}
+              <div 
+                className="absolute left-1/2 top-0 bottom-0 bg-gradient-to-r from-lime-400 via-emerald-500 to-emerald-700 transition-all duration-300 shadow-[0_0_18px_rgba(34,197,94,0.65)]"
+                style={{ width: `${(Math.min(SANTA_TRACK_THRESHOLD, holidayTracks.grinch) / SANTA_TRACK_THRESHOLD) * 50}%` }}
+              />
+
+              {/* Center Anchor Line */}
+              <div className="absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-0.5 bg-white/80 z-10 pointer-events-none" />
+
+              {/* Left & Right Independent Rope Labels */}
+              <div className="absolute left-3 text-[9px] font-black tracking-widest text-white drop-shadow z-10">
+                ◄ PREZENT DZIECI ({holidayTracks.children}/{SANTA_TRACK_THRESHOLD})
+              </div>
+              <div className="absolute right-3 text-[9px] font-black tracking-widest text-white drop-shadow z-10">
+                ({holidayTracks.grinch}/{SANTA_TRACK_THRESHOLD}) PREZENT GRINCHA ►
+              </div>
+
+              {/* Fixed Center Santa Anchor */}
+              <div className="absolute left-1/2 top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 flex items-center justify-center pointer-events-none">
+                <div className="w-8 h-8 rounded-full bg-white border-2 border-yellow-400 shadow-[0_0_20px_#ffffff,0_0_12px_#facc15] flex items-center justify-center text-base leading-none">
+                  🎅
+                </div>
+              </div>
+            </div>
+
+            {/* Active Presents Live Countdown, Next-Round Queue & Active Coal Strip */}
+            {(activeHolidayPresents.length > 0 || pendingHolidayPresents.length > 0 || Boolean(holidayCoalWord)) && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                {activeHolidayPresents.map((p) => {
+                  const isLocked = holidayNow < p.exclusiveUntil;
+                  const secs = Math.max(1, Math.ceil((p.exclusiveUntil - holidayNow) / 1000));
+                  return (
+                    <div
+                      key={p.word}
+                      className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 border ${
+                        !isLocked
+                          ? 'bg-yellow-500/20 text-yellow-200 border-yellow-400/60 animate-pulse'
+                          : p.ownerTeam === 'children'
+                            ? 'bg-red-600/30 text-yellow-200 border-yellow-400/50'
+                            : 'bg-emerald-600/30 text-lime-200 border-lime-400/50'
+                      }`}
+                    >
+                      <Gift className="w-3 h-3" />
+                      <span>
+                        {isLocked
+                          ? `🔒 TYLKO ${p.ownerTeam === 'children' ? 'DZIECI' : 'GRINCH'} (${secs}s)`
+                          : '🔓 WOLNY PREZENT (DLA OBU DRUŻYN!)'}
+                      </span>
+                    </div>
+                  );
+                })}
+                {holidayCoalWord && (
+                  <div className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider flex items-center gap-1 border bg-stone-900/90 text-stone-300 border-stone-500/60">
+                    <span>🪨 WĘGIEL NA PLANSZY (-{holidayCoalWord.length} PKT)</span>
+                  </div>
+                )}
+                {holidaySnowFrozenWords.length > 0 && (
+                  <div className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider flex items-center gap-1 border bg-cyan-950/90 text-cyan-200 border-cyan-400/60">
+                    <span>❄️ NAJDŁUŻSZE ZAMROŻONE NA CAŁĄ RUNDĘ!</span>
+                  </div>
+                )}
+                {pendingHolidayPresents.filter(t => t === 'children').length > 0 && (
+                  <div className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 border bg-red-950/60 text-yellow-300 border-yellow-400/40">
+                    <span>
+                      ⏳ DZIECI +{pendingHolidayPresents.filter(t => t === 'children').length} PREZENT NA NASTĘPNĄ RUNDĘ
+                    </span>
+                  </div>
+                )}
+                {pendingHolidayPresents.filter(t => t === 'grinch').length > 0 && (
+                  <div className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 border bg-emerald-950/60 text-lime-300 border-lime-400/40">
+                    <span>
+                      ⏳ GRINCH +{pendingHolidayPresents.filter(t => t === 'grinch').length} PREZENT NA NASTĘPNĄ RUNDĘ
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* TUG OF WAR ARENA BAR (TEAM MODE) */}
       {gameMode === 'teams' && (
         <div className="w-full max-w-7xl mx-auto px-4 pt-2 pb-1 z-40 shrink-0">
-          <div className="bg-black/60 border border-white/10 rounded-xl p-2 md:p-2.5 backdrop-blur-xl shadow-2xl flex flex-col gap-1.5 relative overflow-hidden">
+          <div className={`${isHolidayActive ? 'bg-[#091A12]/90 border-yellow-500/35' : 'bg-black/60 border-white/10'} border rounded-xl p-2 md:p-2.5 backdrop-blur-xl shadow-2xl flex flex-col gap-1.5 relative overflow-hidden`}>
             {/* Top Team Status Header */}
             <div className="flex items-center justify-between px-2">
               {/* Blue Team Info */}
@@ -5659,9 +8655,13 @@ export default function App() {
       )}
 
       {/* Letters Section (The Scrambler) */}
-      <section className={`w-full ${gameMode === 'teams' ? 'h-[170px] md:h-[180px]' : 'h-[240px]'} shrink-0 flex flex-col items-center justify-center bg-linear-to-b from-bg-card to-bg-main relative transition-all duration-700 overflow-visible z-30 ${isDarknessActive ? 'blur-xl grayscale opacity-30 pointer-events-none scale-110' : ''}`}>
+      <section className={`w-full ${isArenaMode ? 'h-[170px] md:h-[180px]' : 'h-[240px]'} shrink-0 flex flex-col items-center justify-center relative transition-all duration-700 overflow-visible ${
+        isHolidayActive
+          ? 'bg-gradient-to-b from-emerald-950/35 via-transparent to-transparent z-10'
+          : 'bg-linear-to-b from-bg-card to-bg-main z-30'
+      } ${isDarknessActive ? 'blur-xl grayscale opacity-30 pointer-events-none scale-110' : ''}`}>
           <div 
-            className="flex flex-wrap justify-center items-center px-4 transition-transform duration-300 overflow-visible max-w-full"
+            className="relative z-30 flex flex-wrap justify-center items-center px-4 transition-transform duration-300 overflow-visible max-w-full"
             style={{ 
               transform: `scale(${diceScale})`, 
               transformOrigin: 'center center',
@@ -5669,7 +8669,7 @@ export default function App() {
             }}
           >
             <AnimatePresence mode="popLayout">
-              {shuffledLetters.map((item) => {
+              {shuffledLetters.map((item, idx) => {
                 const masterWordFound = foundWords.some(fw => fw.word === currentLevel.masterWord);
                 const isDecoyRevealed = item.isDecoy && (masterWordFound || timeLeft < 30);
                 const isHiddenRevealed = item.isHidden && (masterWordFound || timeLeft < 30);
@@ -5686,11 +8686,15 @@ export default function App() {
                     ? 'w-[60px] h-[60px] md:w-[85px] md:h-[85px] text-3xl md:text-6xl mb-8'
                     : 'w-[70px] h-[70px] md:w-[105px] md:h-[105px] text-4xl md:text-7xl mb-10';
 
+                const isGreenHolidayShadow = isHolidayActive && idx % 2 === 1;
+
                 const shadowClass = isDecoyRevealed 
                   ? (isVeryLongWord ? 'shadow-[0_6px_0_#2a0000]' : isLongWord ? 'shadow-[0_8px_0_#2a0000]' : 'shadow-[0_10px_0_#2a0000]')
                   : isHiddenRevealed
                     ? (isVeryLongWord ? 'shadow-[0_6px_0_#ca8a04]' : isLongWord ? 'shadow-[0_8px_0_#ca8a04]' : 'shadow-[0_10px_0_#ca8a04]')
-                    : (isVeryLongWord ? 'shadow-[0_6px_0_#b91c1c]' : isLongWord ? 'shadow-[0_8px_0_#b91c1c]' : 'shadow-[0_10px_0_#b91c1c]');
+                    : isGreenHolidayShadow
+                      ? (isVeryLongWord ? 'shadow-[0_6px_0_#15803d]' : isLongWord ? 'shadow-[0_8px_0_#15803d]' : 'shadow-[0_10px_0_#15803d]')
+                      : (isVeryLongWord ? 'shadow-[0_6px_0_#b91c1c]' : isLongWord ? 'shadow-[0_8px_0_#b91c1c]' : 'shadow-[0_10px_0_#b91c1c]');
 
                 return (
                   <motion.div
@@ -5699,12 +8703,14 @@ export default function App() {
                     initial={{ opacity: 0, scale: 0.8, y: 15 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     transition={{ type: "spring", stiffness: 350, damping: 25 }}
-                    className={`flex-shrink-0 flex items-center justify-center font-black rounded-2xl uppercase border-t border-white/20 transition-all ${tileSizeClass}
+                    className={`relative z-30 flex-shrink-0 flex items-center justify-center font-black rounded-2xl uppercase transition-all ${tileSizeClass}
                       ${isDecoyRevealed 
                         ? 'bg-[#4a0000] text-red-500 border-2 border-red-900 ' + shadowClass
                         : isHiddenRevealed
                           ? 'bg-yellow-400 text-black border-2 border-yellow-600 ' + shadowClass
-                          : 'bg-white text-black ' + shadowClass}
+                          : isHolidayActive
+                            ? 'bg-white text-black border-2 border-yellow-400/80 ' + shadowClass
+                            : 'bg-white text-black border-t border-white/20 ' + shadowClass}
                     `}
                   >
                     {displayChar}
@@ -5715,14 +8721,22 @@ export default function App() {
           </div>
         
         {/* Time Progress Bar (No Digital Clock) */}
-        <div className={`absolute ${gameMode === 'teams' ? 'bottom-2' : 'bottom-4'} left-1/2 -translate-x-1/2 w-[95%] max-w-7xl`}>
-          <div className="w-full h-5 bg-black/40 rounded-full border-2 border-white/10 overflow-hidden shadow-[inset_0_2px_4px_rgba(0,0,0,0.5)] flex justify-start relative">
+        <div className={`z-30 absolute ${isArenaMode ? 'bottom-2' : 'bottom-4'} left-1/2 -translate-x-1/2 w-[95%] max-w-7xl`}>
+          <div className={`w-full h-5 rounded-full border-2 overflow-hidden shadow-[inset_0_2px_4px_rgba(0,0,0,0.5)] flex justify-start relative ${
+            isHolidayActive ? 'bg-[#06130D]/90 border-yellow-500/40' : 'bg-black/40 border-white/10'
+          }`}>
             <motion.div 
               initial={{ width: "100%" }}
               animate={{ width: `${(timeLeft / INITIAL_TIME) * 100}%` }}
               transition={{ duration: 1, ease: "linear" }}
               className={`h-full rounded-full shadow-[0_0_20px_rgba(230,57,70,0.6)]
-                ${isTimeFrozen ? 'bg-cyan-400 shadow-[0_0_20px_rgba(34,211,238,0.8)] animate-pulse' : timeLeft < 30 ? 'bg-red-500 animate-pulse' : 'bg-accent-red'}
+                ${isTimeFrozen
+                  ? 'bg-cyan-400 shadow-[0_0_20px_rgba(34,211,238,0.8)] animate-pulse'
+                  : timeLeft < 30
+                    ? 'bg-red-500 animate-pulse'
+                    : isHolidayActive
+                      ? 'bg-gradient-to-r from-red-600 via-yellow-400 to-emerald-500 shadow-[0_0_20px_rgba(250,204,21,0.45)]'
+                      : 'bg-accent-red'}
               `}
             />
           </div>
@@ -5730,19 +8744,21 @@ export default function App() {
       </section>
 
       {/* Main Gameplay Area with Grid and Chat */}
-      <main className={`flex-1 min-h-0 w-full max-w-[1800px] flex ${gameMode === 'teams' ? 'gap-5 p-3 md:p-4' : 'gap-10 p-4 md:p-10'} overflow-hidden items-stretch`}>
+      <main className={`relative z-10 flex-1 min-h-0 w-full max-w-[1800px] flex ${isArenaMode ? 'gap-5 p-3 md:p-4' : 'gap-10 p-4 md:p-10'} overflow-hidden items-stretch`}>
         
         {/* Answers Grid Section */}
         <div className="flex-1 flex flex-col overflow-hidden">
-          <div className={`flex justify-between items-center ${gameMode === 'teams' ? 'mb-2 pb-2' : 'mb-4 pb-4'} border-b border-white/5`}>
+          <div className={`flex justify-between items-center ${isArenaMode ? 'mb-2 pb-2' : 'mb-4 pb-4'} border-b ${isHolidayActive ? 'border-yellow-500/20' : 'border-white/5'}`}>
             <div className="flex flex-col min-w-[150px]">
               <div className="flex items-center gap-3 mb-1">
-                <span className="text-[10px] font-black tracking-[0.3em] text-text-secondary uppercase opacity-50">
-                  {gameMode === 'teams' ? 'PRZECIĄGANIE LINY' : 'STREFA GRY'}
+                <span className={`text-[10px] font-black tracking-[0.3em] uppercase ${isHolidayActive ? 'text-emerald-300/80' : 'text-text-secondary opacity-50'}`}>
+                  {gameMode === 'teams' ? 'PRZECIĄGANIE LINY' : gameMode === 'holiday' ? 'ŚWIĄTECZNY WYŚCIG PO PREZENTY' : 'STREFA GRY'}
                 </span>
               </div>
-              <span className={`${gameMode === 'teams' ? 'text-2xl md:text-3xl' : 'text-4xl'} font-black italic tracking-tighter text-accent-red uppercase italic leading-none`}>
-                {gameMode === 'teams' ? `RUNDA ${teamRound}` : `POZIOM ${levelIndex + 1}`}
+              <span className={`${isArenaMode ? 'text-2xl md:text-3xl' : 'text-4xl'} font-black italic tracking-tighter uppercase leading-none ${
+                isHolidayActive ? 'text-yellow-400 drop-shadow-[0_0_12px_rgba(250,204,21,0.35)]' : 'text-accent-red'
+              }`}>
+                {isArenaMode ? `RUNDA ${teamRound}` : `POZIOM ${levelIndex + 1}`}
               </span>
             </div>
 
@@ -5787,45 +8803,82 @@ export default function App() {
 
           <div className="flex-1 min-h-0 overflow-y-auto -mr-2 pr-3 pt-2 overflow-x-hidden">
             <div 
-              className={`grid ${gameMode === 'teams' ? 'gap-2' : isCompactLayout ? 'gap-2' : 'gap-4'} content-start transition-all duration-300 ${isDarknessActive ? 'blur-md grayscale opacity-20 pointer-events-none' : ''}`}
+              className={`grid ${isArenaMode ? 'gap-2' : isCompactLayout ? 'gap-2' : 'gap-4'} content-start transition-all duration-300 ${isDarknessActive ? 'blur-md grayscale opacity-20 pointer-events-none' : ''}`}
               style={{ 
-                gridTemplateColumns: `repeat(${gameMode === 'teams' ? Math.max(4, wordCols) : wordCols}, minmax(0, 1fr))`,
+                gridTemplateColumns: `repeat(${isArenaMode ? Math.max(4, wordCols) : wordCols}, minmax(0, 1fr))`,
                 width: '100%'
               }}
             >
               {possibleAnswers.map((word) => {
                 const foundData = foundWords.find(fw => fw.word === word);
                 const revealedIndices = hints[word] || [];
-                const specialType = specialWords[word];
-                const isFrozen = frozenWords[word] && Date.now() < frozenWords[word];
-                const solverTeam = (gameMode === 'teams' && foundData) 
+                const specialType = gameMode === 'holiday' ? null : specialWords[word];
+                const isFrozen = gameMode !== 'holiday' && frozenWords[word] && Date.now() < frozenWords[word];
+                const solverTeam = (isArenaMode && foundData) 
                   ? (foundData.team || getPlayerTeam(foundData.user)) 
                   : null;
                 const isAdrenaline = Boolean(gameMode === 'teams' && activeAdrenaline && activeAdrenaline.word === word && !foundData);
                 const adrenalineTeam = isAdrenaline ? activeAdrenaline?.team : null;
+                const activePresent = gameMode === 'holiday' && !foundData
+                  ? activeHolidayPresents.find(p => p.word === word)
+                  : undefined;
+                const isHolidayCoal = gameMode === 'holiday' && !foundData && holidayCoalWord === word;
+                const isHolidaySnowFrozen = gameMode === 'holiday' && !foundData && holidaySnowFrozenWords.includes(word);
+                const activeSnowflake = gameMode === 'holiday' && !foundData && !isHolidaySnowFrozen
+                  ? activeSnowflakes.find(sf => sf.word === word)
+                  : undefined;
+                const sfRatio = activeSnowflake
+                  ? Math.max(0, Math.min(1, (activeSnowflake.expiresAt - holidayNow) / Math.max(1, activeSnowflake.expiresAt - activeSnowflake.spawnedAt)))
+                  : 0;
+                const isPresentLocked = Boolean(activePresent && holidayNow < activePresent.exclusiveUntil);
+                const presentSecondsLeft = activePresent
+                  ? Math.max(1, Math.ceil((activePresent.exclusiveUntil - holidayNow) / 1000))
+                  : 0;
                 
                 return (
                   <motion.div
                     key={word}
                     initial={false}
                     animate={{ 
-                      scale: foundData ? 1 : isFrozen ? 0.95 : 0.98,
+                      scale: foundData ? 1 : (isFrozen || isHolidaySnowFrozen) ? 0.96 : 0.98,
                       y: foundData ? 0 : 2
                     }}
-                    className={`relative flex flex-col items-center justify-center rounded-xl border-2 transition-all duration-300 px-3
+                    className={`relative z-10 flex flex-col items-center justify-center rounded-xl border-2 transition-all duration-300 px-3
                       ${foundData 
-                        ? gameMode === 'teams'
+                        ? gameMode === 'holiday'
+                          ? foundData.isCoal
+                            ? 'bg-stone-900 border-stone-500 text-stone-200 shadow-[0_0_16px_rgba(120,113,108,0.45)]'
+                            : solverTeam === 'blue'
+                            ? 'bg-gradient-to-br from-red-600 to-red-700 border-yellow-400 text-white shadow-[0_0_20px_rgba(239,68,68,0.45)]'
+                            : solverTeam === 'red'
+                            ? 'bg-gradient-to-br from-emerald-600 to-green-700 border-lime-400 text-white shadow-[0_0_20px_rgba(34,197,94,0.45)]'
+                            : 'bg-accent-red border-accent-red text-white shadow-[0_0_20px_rgba(230,57,70,0.3)]'
+                          : gameMode === 'teams'
                           ? solverTeam === 'blue'
                             ? 'bg-blue-600 border-blue-400 text-white shadow-[0_0_20px_rgba(37,99,235,0.45)]'
                             : solverTeam === 'red'
                             ? 'bg-red-600 border-red-400 text-white shadow-[0_0_20px_rgba(239,68,68,0.45)]'
                             : 'bg-accent-red border-accent-red text-white shadow-[0_0_20px_rgba(230,57,70,0.3)]'
-                          : 'bg-accent-red border-accent-red text-white shadow-[0_0_20px_rgba(230,57,70,0.3)]' 
+                          : isHolidayActive
+                            ? 'bg-gradient-to-br from-red-700 to-red-800 border-yellow-400/80 text-white shadow-[0_0_20px_rgba(250,204,21,0.3)]'
+                            : 'bg-accent-red border-accent-red text-white shadow-[0_0_20px_rgba(230,57,70,0.3)]' 
+                        : isHolidaySnowFrozen
+                        ? 'bg-cyan-950/85 border-cyan-400 shadow-[0_0_22px_rgba(34,211,238,0.55)] ring-2 ring-cyan-300/60'
+                        : activePresent
+                        ? !isPresentLocked
+                          ? 'bg-amber-950/65 border-yellow-300 shadow-[0_0_25px_rgba(250,204,21,0.7)] ring-2 ring-yellow-300 animate-pulse'
+                          : activePresent.ownerTeam === 'children'
+                            ? 'bg-red-950/75 border-yellow-400 shadow-[0_0_25px_rgba(239,68,68,0.8)] ring-2 ring-yellow-400 animate-pulse'
+                            : 'bg-emerald-950/80 border-lime-400 shadow-[0_0_25px_rgba(34,197,94,0.8)] ring-2 ring-lime-400 animate-pulse'
+                        : isHolidayCoal
+                        ? 'bg-neutral-950/90 border-stone-500/85 shadow-[0_0_20px_rgba(120,113,108,0.45)] ring-1 ring-stone-400/50'
                         : isAdrenaline
                         ? adrenalineTeam === 'blue'
                           ? 'bg-blue-950/70 border-blue-400 shadow-[0_0_25px_rgba(59,130,246,0.85)] ring-2 ring-blue-400 animate-pulse'
                           : 'bg-red-950/70 border-red-400 shadow-[0_0_25px_rgba(239,68,68,0.85)] ring-2 ring-red-400 animate-pulse'
                         : isFrozen ? 'bg-blue-500/20 border-blue-500 shadow-[0_0_15px_rgba(59,130,246,0.5)]'
+                        : activeSnowflake
+                        ? 'bg-[#0B2930]/95 border-cyan-300/85 shadow-[0_0_20px_rgba(103,232,249,0.45)]'
                         : specialType === 'PARASITE' ? 'bg-purple-500/20 border-purple-500 shadow-[0_0_15px_rgba(168,85,247,0.5)]'
                         : specialType === 'FREEZE' ? 'bg-blue-900/20 border-blue-500/50 shadow-[0_0_15px_rgba(59,130,246,0.3)]'
                         : specialType === 'GOLD' ? 'bg-yellow-900/20 border-yellow-500/50 shadow-[0_0_15px_rgba(234,179,8,0.3)]'
@@ -5838,12 +8891,86 @@ export default function App() {
                         : specialType === 'SHIELD' ? 'bg-indigo-900/20 border-indigo-400/50 shadow-[0_0_15px_rgba(129,140,248,0.3)]'
                         : specialType === 'LEADER_BLOCK' ? 'bg-red-900/20 border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.3)]'
                         : specialType === 'SELF_STUN' ? 'bg-pink-900/20 border-pink-500/50 shadow-[0_0_15px_rgba(236,72,153,0.3)]'
-                        : 'bg-bg-card/50 border-border-color'
+                        : isHolidayActive
+                          ? 'bg-[#0C2217]/95 border-emerald-600/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                          : 'bg-bg-card/50 border-border-color'
                       }
                       ${!foundData && specialType && !isAdrenaline ? 'animate-pulse' : ''}
                     `}
-                    style={{ height: `${gameMode === 'teams' ? Math.min(wordHeight, 68) : wordHeight}px` }}
+                    style={{ height: `${isArenaMode ? Math.min(wordHeight, 68) : wordHeight}px` }}
                   >
+                    {/* Falling & melting snowflake simulation badge (top-left so it never overlaps Coal/Present on top-right) */}
+                    {activeSnowflake && !foundData && !isHolidaySnowFrozen && (
+                      <motion.div
+                        key={`sf-${activeSnowflake.word}-${activeSnowflake.spawnedAt}`}
+                        initial={{ y: -22, opacity: 0, scale: 0.4, rotate: -45 }}
+                        animate={{
+                          y: 0,
+                          opacity: sfRatio < 0.25 ? [1, 0.35, 1] : 1,
+                          scale: sfRatio < 0.2 ? 0.85 : 1,
+                          rotate: [0, 10, -10, 0]
+                        }}
+                        transition={{ duration: 0.55 }}
+                        className="absolute top-1 left-1 z-20 flex flex-col items-center gap-0.5 pointer-events-none"
+                        title="Płatek śniegu! Odgadnij to słowo zanim stopnieje (4 płatki = ⚪ Śnieżka)"
+                      >
+                        <div className="px-1.5 py-0.5 rounded-full bg-cyan-950/90 border border-cyan-300/80 shadow-[0_0_12px_rgba(103,232,249,0.7)] flex items-center gap-1">
+                          <Snowflake className="w-3 h-3 text-cyan-200" />
+                          <span className="text-[8px] font-black text-cyan-100">+1</span>
+                        </div>
+                        <div className="w-8 h-0.5 bg-black/60 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-cyan-300 transition-all duration-300"
+                            style={{ width: `${Math.round(sfRatio * 100)}%` }}
+                          />
+                        </div>
+                      </motion.div>
+                    )}
+                    {isHolidayCoal && !foundData && (
+                      <>
+                        <div className="absolute top-1 right-1 z-20">
+                          <div
+                            className="w-6 h-6 rounded-full bg-stone-800 border border-stone-400 flex items-center justify-center shadow-lg text-xs"
+                            title={`Węgiel! Odejmuje ${word.length} PKT z liny drużyny (jeśli lina ma 0, nic nie zabiera)`}
+                          >
+                            🪨
+                          </div>
+                        </div>
+                        <span className="text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded flex items-center gap-1 mb-0.5 border bg-stone-800/90 text-stone-200 border-stone-500/60">
+                          🪨 WĘGIEL (-{word.length} PKT)
+                        </span>
+                      </>
+                    )}
+                    {activePresent && !foundData && (
+                      <>
+                        <div className="absolute top-1 right-1 z-20 flex items-center gap-1">
+                          <motion.div
+                            animate={{ scale: [1, 1.2, 1] }}
+                            transition={{ duration: 0.9, repeat: Infinity }}
+                            className={`w-6 h-6 rounded-full flex items-center justify-center shadow-lg border border-white ${
+                              !isPresentLocked
+                                ? 'bg-yellow-500 shadow-[0_0_12px_#facc15]'
+                                : activePresent.ownerTeam === 'children'
+                                  ? 'bg-red-600 shadow-[0_0_12px_#ef4444]'
+                                  : 'bg-emerald-600 shadow-[0_0_12px_#22c55e]'
+                            }`}
+                          >
+                            {isPresentLocked ? <Lock className="w-3.5 h-3.5 text-white" /> : <Unlock className="w-3.5 h-3.5 text-black" />}
+                          </motion.div>
+                        </div>
+                        <span className={`text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded flex items-center gap-1 mb-0.5 border ${
+                          !isPresentLocked
+                            ? 'bg-yellow-500/25 text-yellow-200 border-yellow-300/60'
+                            : activePresent.ownerTeam === 'children'
+                              ? 'bg-red-500/30 text-yellow-200 border-yellow-400/50'
+                              : 'bg-emerald-500/30 text-lime-200 border-lime-400/50'
+                        }`}>
+                          {isPresentLocked
+                            ? `🎁 ${activePresent.ownerTeam === 'children' ? 'TYLKO DZIECI' : 'TYLKO GRINCH'} • ${presentSecondsLeft}s`
+                            : '🎁 WOLNY PREZENT!'}
+                        </span>
+                      </>
+                    )}
                     {isAdrenaline && !foundData && (
                       <div className="absolute top-1 right-1 z-20 flex items-center gap-1">
                         <motion.div 
@@ -5882,18 +9009,31 @@ export default function App() {
                         {specialType === 'MYSTERY' && <div className="w-8 h-8 bg-white rounded-full flex items-center justify-center shadow-lg border-2 border-bg-main animate-bounce"><HelpCircle className="w-5 h-5 text-bg-main" /></div>}
                       </div>
                     )}
-                    {isFrozen && (
-                      <div className="absolute inset-0 z-30 flex items-center justify-center bg-blue-500/20 backdrop-blur-[1px]">
+                    {(isFrozen || isHolidaySnowFrozen) && (
+                      <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-cyan-950/50 backdrop-blur-[1.5px] rounded-xl">
                          <motion.div
                            animate={{ rotate: 360 }}
-                           transition={{ duration: 4, repeat: Infinity, ease: "linear" }}
+                           transition={{ duration: 6, repeat: Infinity, ease: "linear" }}
                          >
-                            <Snowflake className="w-10 h-10 text-blue-300 opacity-80" />
+                            <Snowflake className="w-8 h-8 text-cyan-300 opacity-85" />
                          </motion.div>
+                         {isHolidaySnowFrozen && (
+                           <span className="mt-0.5 px-1.5 py-0.5 rounded bg-cyan-900/90 border border-cyan-300/60 text-[8px] font-black uppercase tracking-wider text-cyan-100">
+                             ❄️ ZAMROŻONE NA RUNDĘ
+                           </span>
+                         )}
                       </div>
                     )}
                     <div 
-                      className={`font-black tracking-[0.1em] font-mono leading-none whitespace-nowrap text-center px-1 ${foundData ? 'text-white' : isFrozen ? 'text-blue-300 opacity-50' : 'text-accent-red font-bold'}`}
+                      className={`font-black tracking-[0.1em] font-mono leading-none whitespace-nowrap text-center px-1 ${
+                        foundData
+                          ? 'text-white'
+                          : (isFrozen || isHolidaySnowFrozen)
+                            ? 'text-cyan-200 opacity-35'
+                            : isHolidayActive
+                              ? 'text-yellow-400 font-bold'
+                              : 'text-accent-red font-bold'
+                      }`}
                       style={{ 
                         fontSize: `calc(${word.length > 10 ? Math.max(0.7, 1.8 - (word.length - 10) * 0.1) : (word.length > 7 ? 1.6 : 2.25)}rem * ${wordScale})`,
                         maxWidth: '100%',
@@ -5908,7 +9048,13 @@ export default function App() {
                         initial={{ opacity: 0, scale: 0.8 }}
                         animate={{ opacity: 1, scale: 1 }}
                         className={`${isCompactLayout ? 'text-[9px]' : 'text-xs'} font-black mt-1 truncate max-w-[95%] opacity-100 px-2 py-0.5 rounded ${
-                          gameMode === 'teams'
+                          gameMode === 'holiday'
+                            ? solverTeam === 'blue'
+                              ? 'bg-red-950/80 text-yellow-200 border-yellow-400/50'
+                              : solverTeam === 'red'
+                              ? 'bg-emerald-950/80 text-lime-200 border-lime-400/50'
+                              : 'bg-black/60 text-white border-white/10'
+                            : gameMode === 'teams'
                             ? solverTeam === 'blue'
                               ? 'bg-blue-950/80 text-blue-200 border-blue-400/40'
                               : solverTeam === 'red'
@@ -5923,6 +9069,15 @@ export default function App() {
                         {gameMode === 'teams' && solverTeam === 'red' && (
                           <span className="w-1.5 h-1.5 rounded-full bg-red-300 shadow-[0_0_4px_#f87171] shrink-0" />
                         )}
+                        {gameMode === 'holiday' && solverTeam === 'blue' && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-yellow-300 shadow-[0_0_4px_#facc15] shrink-0" />
+                        )}
+                        {gameMode === 'holiday' && solverTeam === 'red' && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-lime-300 shadow-[0_0_4px_#84cc16] shrink-0" />
+                        )}
+                        {gameMode === 'holiday' && foundData.isCoal && (
+                          <span className="shrink-0">🪨</span>
+                        )}
                         <UserBadges username={foundData.user} size="w-3.5 h-3.5" />
                         <span className="truncate">{foundData.user}</span>
                       </motion.div>
@@ -5935,11 +9090,19 @@ export default function App() {
         </div>
 
         {/* Side Chat Panel */}
-        <aside className="w-96 hidden lg:flex flex-col bg-[#18181b] border border-white/10 rounded-2xl overflow-hidden shadow-2xl">
+        <aside className={`relative z-20 w-96 hidden lg:flex flex-col border rounded-2xl overflow-hidden shadow-2xl ${
+          isHolidayActive
+            ? 'bg-[#091A12]/95 border-yellow-500/30'
+            : 'bg-[#18181b] border-white/10'
+        }`}>
           {/* Top Instruction & Feedback Area (MOVED FROM BOTTOM) */}
-          <div className="h-28 bg-[#1f1f23] border-b border-white/10 flex flex-col items-center justify-center relative overflow-hidden shadow-lg shrink-0">
+          <div className={`h-28 border-b flex flex-col items-center justify-center relative overflow-hidden shadow-lg shrink-0 ${
+            isHolidayActive
+              ? 'bg-[#0E261A] border-yellow-500/20'
+              : 'bg-[#1f1f23] border-white/10'
+          }`}>
             <div className="w-full h-full flex flex-col items-center justify-center px-4 text-center">
-              {(levelIndex + 1 >= 10 || levelIndex + 1 >= 16) ? (
+              {gameMode !== 'holiday' && (levelIndex + 1 >= 10 || levelIndex + 1 >= 16) ? (
                 <div className="flex flex-col gap-2">
                   {levelIndex + 1 >= 10 && (
                     <motion.span 
@@ -5975,8 +9138,17 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                <div className="text-[11px] font-black text-white tracking-[0.2em] uppercase flex flex-col items-center gap-1.5 px-4 text-center">
-                  <span className="text-[#bf94ff] drop-shadow-md leading-tight">WPISUJ HASŁA NA CZACIE TWITCH</span>
+                <div className="text-[11px] font-black text-white tracking-[0.18em] uppercase flex flex-col items-center gap-1.5 px-4 text-center">
+                  <span className="text-[#bf94ff] drop-shadow-md leading-tight">
+                    {gameMode === 'holiday' ? '🎄 ZBIERAJCIE PREZENTY I ❄️ PŁATKI!' : 'WPISUJ HASŁA NA CZACIE TWITCH'}
+                  </span>
+                  {gameMode === 'holiday' && (
+                    <span className="text-[9px] font-bold text-cyan-200/80 tracking-wider">
+                      {teamRound === 1
+                        ? '4 PŁATKI = ⚪ ŚNIEŻKA • MVP I !snow OD 2. RUNDY'
+                        : '4 PŁATKI = ⚪ ŚNIEŻKA • MVP UŻYWA !snow'}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -6000,10 +9172,42 @@ export default function App() {
                 </motion.div>
               )}
             </AnimatePresence>
+
+            {/* Special Holiday Snowflake / !snow Notice Overlay inside Info Div above Chat */}
+            <AnimatePresence>
+              {gameMode === 'holiday' && holidaySnowNotice && (
+                <motion.div
+                  key={`${holidaySnowNotice.message}-${holidaySnowNotice.expiresAt}`}
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.95 }}
+                  className={`absolute inset-0 flex items-center justify-center gap-2.5 z-20 backdrop-blur-lg px-4 text-center border-y ${
+                    holidaySnowNotice.tone === 'warning'
+                      ? 'bg-amber-950/95 text-amber-200 border-amber-400/60 shadow-[inset_0_0_20px_rgba(245,158,11,0.3)]'
+                      : holidaySnowNotice.tone === 'freeze'
+                        ? 'bg-cyan-950/95 text-cyan-100 border-cyan-400/60 shadow-[inset_0_0_20px_rgba(34,211,238,0.3)]'
+                        : 'bg-sky-950/95 text-sky-100 border-sky-400/50 shadow-[inset_0_0_16px_rgba(56,189,248,0.25)]'
+                  }`}
+                >
+                  {holidaySnowNotice.tone === 'warning' ? (
+                    <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 animate-bounce" />
+                  ) : (
+                    <Snowflake className="w-5 h-5 text-cyan-300 shrink-0 animate-pulse" />
+                  )}
+                  <span className="font-black text-[11px] tracking-wider uppercase leading-snug">
+                    {holidaySnowNotice.message}
+                  </span>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Consolidated Chat Header */}
-          <div className="p-4 border-b border-white/10 bg-[#18181b] flex items-center justify-between">
+          <div className={`p-4 border-b flex items-center justify-between ${
+            isHolidayActive
+              ? 'border-yellow-500/20 bg-[#091A12]'
+              : 'border-white/10 bg-[#18181b]'
+          }`}>
             <div className="flex items-center gap-2">
               <FaTwitch className={`w-4 h-4 ${isConnected ? 'text-[#9146ff]' : 'text-neutral-700'}`} />
               <span className="text-[10px] font-black tracking-widest text-white/50 uppercase">TWITCH CHAT</span>
@@ -6033,7 +9237,11 @@ export default function App() {
                           ? 'bg-blue-600/20 border-blue-500/40 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(59,130,246,0.2)]'
                           : msg.team === 'red'
                             ? 'bg-red-600/20 border-red-500/40 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(239,68,68,0.2)]'
-                            : 'bg-green-500/20 border-green-500/40 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(34,197,94,0.1)]' 
+                            : msg.team === 'children'
+                              ? 'bg-red-600/25 border-yellow-400/45 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(239,68,68,0.25)]'
+                              : msg.team === 'grinch'
+                                ? 'bg-emerald-600/25 border-lime-400/45 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(34,197,94,0.25)]'
+                                : 'bg-green-500/20 border-green-500/40 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(34,197,94,0.1)]' 
                         : ''
                     }`}
                   >
@@ -6046,6 +9254,16 @@ export default function App() {
                       {msg.team === 'red' && (
                         <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/40 text-[8px] font-black uppercase tracking-wider">
                           CZERWONI
+                        </span>
+                      )}
+                      {msg.team === 'children' && (
+                        <span className="px-1.5 py-0.5 rounded bg-red-500/25 text-yellow-200 border border-yellow-400/45 text-[8px] font-black uppercase tracking-wider">
+                          DZIECI
+                        </span>
+                      )}
+                      {msg.team === 'grinch' && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-lime-200 border border-lime-400/45 text-[8px] font-black uppercase tracking-wider">
+                          GRINCH
                         </span>
                       )}
                       {msg.team === 'spectator' && (
@@ -6061,7 +9279,11 @@ export default function App() {
                             ? 'text-blue-300 font-black tracking-tight scale-105 origin-left inline-block' 
                             : msg.team === 'red'
                               ? 'text-red-300 font-black tracking-tight scale-105 origin-left inline-block'
-                              : 'text-green-400 font-black tracking-tighter scale-110 origin-left inline-block' 
+                              : msg.team === 'children'
+                                ? 'text-yellow-300 font-black tracking-tight scale-105 origin-left inline-block'
+                                : msg.team === 'grinch'
+                                  ? 'text-lime-300 font-black tracking-tight scale-105 origin-left inline-block'
+                                  : 'text-green-400 font-black tracking-tighter scale-110 origin-left inline-block' 
                           : 'text-text-secondary'
                       } font-medium`}>
                         {msg.message}

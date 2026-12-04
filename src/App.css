@@ -12,6 +12,30 @@
 
 @layer base {
   body {
-    @apply bg-bg-main text-text-primary;
+    @apply bg-bg-main text-text-primary transition-colors duration-500;
   }
+}
+
+.theme-christmas {
+  --color-bg-main: #06130D;
+  --color-bg-card: #0C2217;
+  --color-accent-red: #DC2626;
+  --color-text-primary: #FFFFFF;
+  --color-text-secondary: #D4E2DA;
+  --color-border-color: #1F4D36;
+}
+
+@keyframes holidayTwinkle {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+.holiday-bulb {
+  animation: holidayTwinkle 2.2s ease-in-out infinite;
 }

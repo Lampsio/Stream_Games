@@ -32,5 +32,6 @@ export const AUDIO_PATHS = {
   BACKGROUND_MUSIC: '/sounds/CircuitHeartbeat.mp3',
   HAZARD_FROST_BITE: '/sounds/bonus_freeze.mp3',
   BONUS_PARASITE: '/sounds/parasite.mp3',
+  HOLIDAY_BACKGROUND_MUSIC: '/sounds/holiday_music.mp3',
   TIME_WARNING: '/sounds/time_warning.mp3',
 };
