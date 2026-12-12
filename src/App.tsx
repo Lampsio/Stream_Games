@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Search, RotateCcw, CheckCircle2, AlertCircle, Timer, Trophy, ShieldCheck, Sparkles, Lightbulb, Trash2, Flame, Crown, Info, X, Clock, Eye, Wind, Ghost, Skull, HelpCircle, Globe, Settings, Volume2, VolumeX, Music, UserMinus, Maximize, Download, RefreshCw, AlertTriangle, FastForward, Snowflake, Bug, Users, Swords, ArrowRight, ArrowLeft, Shuffle, UserPlus, Check, MoreVertical, Zap, Sliders, Gift, Lock, Unlock } from 'lucide-react';
+import { Search, RotateCcw, CheckCircle2, AlertCircle, Timer, Trophy, ShieldCheck, Sparkles, Lightbulb, Trash2, Flame, Crown, Info, X, Clock, Eye, Wind, Ghost, Skull, HelpCircle, Globe, Settings, Volume2, VolumeX, Music, UserMinus, Maximize, Download, RefreshCw, AlertTriangle, FastForward, Snowflake, Bug, Users, Swords, ArrowRight, ArrowLeft, ArrowLeftRight, Shuffle, UserPlus, Check, MoreVertical, Zap, Sliders, Gift, Lock, Unlock, Heart } from 'lucide-react';
 import tmi from 'tmi.js';
 import confetti from 'canvas-confetti';
 import { check } from '@tauri-apps/plugin-updater';
@@ -13,11 +13,18 @@ import LEVELS_DATA from './levels.json';
 import CHANGELOG_DATA from './changelog.json';
 import { loadStats, saveStats, clearStats } from './lib/persistence';
 import { AUDIO_PATHS } from './constants';
+import { HolidaySnowfall, HolidayGarland, HolidaySantaSleigh, HolidayGrowingTree, SantaHatBadge, isWithinHolidayPeriod, getHolidaySeasonId, HOLIDAY_CHILDREN_AVATARS, HOLIDAY_GRINCH_AVATARS, type HolidayCompanionReaction } from './components/HolidayEffects';
+import { EasterSpringParticles, EasterGarland, EasterMeadowStrip, EasterBunnyHop, EasterGrowingBasket, EasterEggBadge, PixelEasterBunny, EasterBombEgg, EasterStinkExplosion, EasterEggPassOverlay, EasterTargetIntroOverlay, isWithinEasterPeriod, getEasterPeriodWindow } from './components/EasterEffects';
+import { ValentinePetalsCanvas, ValentineGarland, ValentineRoseStrip, ValentineCupidFlyby, ValentineArrowStrike, ValentineHeartBadge, isWithinValentinePeriod, getValentinePeriodWindow } from './components/ValentineEffects';
+
 import { FaTwitch } from "react-icons/fa";
 import "./App.css";
-import { HolidaySnowfall, HolidayGarland, HolidaySantaSleigh, HolidayGrowingTree, SantaHatBadge, isWithinHolidayPeriod, getHolidaySeasonId, HOLIDAY_CHILDREN_AVATARS, HOLIDAY_GRINCH_AVATARS, type HolidayCompanionReaction } from './components/HolidayEffects';
 
-export type GameMode = 'solo' | 'teams' | 'holiday';
+export type GameMode = 'solo' | 'teams' | 'holiday' | 'hardcore' | 'easter' | 'valentine';
+
+const EASTER_EGG_MAX_TIME = 45;
+const EASTER_EGG_PASS_BONUS = 10;
+const EASTER_LOW_TIME_THRESHOLD = 10;
 
 export interface ActiveHolidayPresent {
   word: string;
@@ -35,15 +42,55 @@ export interface ActiveHolidaySnowflake {
 
 const SANTA_TRACK_THRESHOLD = 15; // Points on each team's independent rope from center Santa (0) to trigger a present drop
 const SANTA_TRACK_MULTIPLIER = 0.5; // Multiplier on word length so the present bar doesn't fill too quickly
-const HOLIDAY_PRESENT_TARGET = 10; // First team to collect 10 presents wins
-const HOLIDAY_EXCLUSIVE_MS = 10000; // 10 seconds exclusivity window
+const HOLIDAY_PRESENT_TARGET = 8; // First team to collect 8 presents wins
+const HOLIDAY_EXCLUSIVE_MS = 15000; // 15 seconds exclusivity window
 const SNOWFLAKES_PER_SNOWBALL = 4; // 4 collected snowflakes craft 1 snowball for MVP !snow
+const HOLIDAY_ROPE_FREEZE_MS = 10000; // 10 seconds opposing rope freeze when MVP casts !snow
 
 export interface TeamMemberStat {
   username: string;
   team: 'blue' | 'red';
   points: number;
   wordsFound: number;
+}
+
+export interface ValentinePair {
+  id: string;
+  player1: string;
+  player2: string;
+  pulse: number;
+  score: number;
+  player1Score: number;
+  player2Score: number;
+  alive: boolean;
+  eliminatedRound?: number;
+  lastRoundPulseDelta?: number;
+  lastRoundWords?: number;
+  lastRoundMissedPenalty?: boolean;
+  lastRoundBrokeUp?: boolean;
+  lastRoundResponder?: string;
+}
+
+export interface ValentineBachelor {
+  username: string;
+  score: number;
+  origin: 'odd_lobby' | 'divorced';
+  divorcedFromRound?: number;
+}
+
+export interface ValentineAmor {
+  username: string;
+  score: number;
+  chargeWords: number;
+  arrows: number;
+  promotedFromRound?: number;
+}
+
+export interface ValentineWinner {
+  type: 'pair' | 'none';
+  pair?: ValentinePair;
+  winners: string[];
+  topScore?: number;
 }
 
 interface Level {
@@ -62,7 +109,7 @@ interface Letter {
   isHidden?: boolean;
 }
 
-type SpecialWordType = 'FREEZE' | 'GOLD' | 'TIME' | 'SCANNER' | 'STORM' | 'DARKNESS' | 'TRAP' | 'MYSTERY' | 'LEADER_BLOCK' | 'SHIELD' | 'SELF_STUN' | 'FROST_BITE' | 'PARASITE' | null;
+type SpecialWordType = 'FREEZE' | 'GOLD' | 'TIME' | 'SCANNER' | 'STORM' | 'DARKNESS' | 'TRAP' | 'MYSTERY' | 'LEADER_BLOCK' | 'SELF_STUN' | 'FROST_BITE' | 'PARASITE' | null;
 
 interface FoundWord {
   word: string;
@@ -70,6 +117,7 @@ interface FoundWord {
   points: number;
   team?: 'blue' | 'red';
   isCoal?: boolean;
+  isAmorField?: boolean;
 }
 
 interface ChatLog {
@@ -78,7 +126,7 @@ interface ChatLog {
   message: string;
   color: string;
   isCorrect?: boolean;
-  team?: 'blue' | 'red' | 'children' | 'grinch' | 'spectator';
+  team?: string;
 }
 
 interface UserStats {
@@ -91,12 +139,15 @@ interface UserStats {
   currentStreak: number;
   maxStreak: number;
   maxLevelReached: number;
-  totalShields: number;
+  maxHardcoreLevelReached?: number;
+  hardcorePoints?: number;
   teamMvp?: number;
   blueTeamMvp?: number;
   redTeamMvp?: number;
   holidayPoints?: number;
   holidaySeasonKey?: string;
+  easterWins?: number;
+  valentineWins?: number;
 }
 
 interface DebugLog {
@@ -107,7 +158,7 @@ interface DebugLog {
 }
 
 export default function App() {
-  const [gameState, setGameState] = useState<'lobby' | 'countdown' | 'playing' | 'roundSummary' | 'stats' | 'ended'>('lobby');
+  const [gameState, setGameState] = useState<'lobby' | 'valentineTurnIntro' | 'countdown' | 'playing' | 'easterTargetPick' | 'roundSummary' | 'stats' | 'ended'>('lobby');
   const [debugLogs, setDebugLogs] = useState<DebugLog[]>([]);
   const [showDebug] = useState(false);
   const tmiClientRef = useRef<tmi.Client | null>(null);
@@ -116,12 +167,11 @@ export default function App() {
   const [levelSequence, setLevelSequence] = useState<number[]>([]);
   const [foundWords, setFoundWords] = useState<FoundWord[]>([]);
   const [sessionScores, setSessionScores] = useState<Record<string, number>>({});
-  const [sessionShields, setSessionShields] = useState<Record<string, number>>({});
   const [globalStats, setGlobalStats] = useState<Record<string, UserStats>>({});
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showGameMenu, setShowGameMenu] = useState(false);
-  const [helpTab, setHelpTab] = useState<'solo' | 'teams' | 'holiday'>('solo');
+  const [helpTab, setHelpTab] = useState<'solo' | 'teams' | 'holiday' | 'hardcore' | 'easter' | 'valentine'>('solo');
   const [showChangelog, setShowChangelog] = useState(false);
   const [shuffledLetters, setShuffledLetters] = useState<Letter[]>([]);
   const lettersPoolRef = useRef<Letter[]>([]);
@@ -135,7 +185,7 @@ export default function App() {
     const saved = localStorage.getItem('playedMasterWords');
     return saved ? JSON.parse(saved) : [];
   });
-  const [statsTab, setStatsTab] = useState<'world' | 'points' | 'rounds' | 'games' | 'masters' | 'streaks' | 'shields' | 'teamMvp' | 'holiday'>('world');
+  const [statsTab, setStatsTab] = useState<'world' | 'points' | 'hardcore' | 'easter' | 'valentine' | 'rounds' | 'games' | 'masters' | 'streaks' | 'teamMvp' | 'holiday'>('world');
   const [blockedPlayer, setBlockedPlayer] = useState<{ username: string; expiresAt: number } | null>(null);
   const blockedPlayerRef = useRef<{ username: string; expiresAt: number } | null>(null);
   const [frozenWords, setFrozenWords] = useState<Record<string, number>>({});
@@ -144,11 +194,29 @@ export default function App() {
   const activeParasitesRef = useRef<Record<string, { victim: string; expiresAt: number }>>({});
 
   // Team Mode States (Drużynówka / Przeciąganie Liny & Holiday Dzieci vs Grinch)
+  const [lobbyView, setLobbyView] = useState<'home' | 'mode'>('home');
   const [gameMode, setGameMode] = useState<GameMode>(() => {
     const saved = localStorage.getItem('gameMode');
     if (saved === 'teams') return 'teams';
+    if (saved === 'hardcore') return 'hardcore';
+    if (saved === 'valentine') {
+      const valForced = localStorage.getItem('devForceValentineTheme') === 'true';
+      const easterForced = localStorage.getItem('devForceEasterTheme') === 'true';
+      const holidayForced = localStorage.getItem('devForceHolidayTheme') === 'true';
+      const valOk = valForced || (!easterForced && !holidayForced && isWithinValentinePeriod());
+      return valOk ? 'valentine' : 'solo';
+    }
+    if (saved === 'easter') {
+      const valForced = localStorage.getItem('devForceValentineTheme') === 'true';
+      const easterForced = localStorage.getItem('devForceEasterTheme') === 'true';
+      const holidayForced = localStorage.getItem('devForceHolidayTheme') === 'true';
+      const easterOk = easterForced || (!valForced && !holidayForced && !isWithinHolidayPeriod() && !isWithinValentinePeriod() && isWithinEasterPeriod());
+      return easterOk ? 'easter' : 'solo';
+    }
     if (saved === 'holiday') {
-      const holidayOk = isWithinHolidayPeriod() || localStorage.getItem('devForceHolidayTheme') === 'true';
+      const valForced = localStorage.getItem('devForceValentineTheme') === 'true';
+      const easterForced = localStorage.getItem('devForceEasterTheme') === 'true';
+      const holidayOk = !valForced && !easterForced && (isWithinHolidayPeriod() || localStorage.getItem('devForceHolidayTheme') === 'true');
       return holidayOk ? 'holiday' : 'solo';
     }
     return 'solo';
@@ -246,7 +314,7 @@ export default function App() {
   const holidayCoalRoundRef = useRef<number>(-1);
   const [holidayWinner, setHolidayWinner] = useState<'children' | 'grinch' | null>(null);
   const holidayWinnerRef = useRef<'children' | 'grinch' | null>(null);
-  const [holidayLastEvent, setHolidayLastEvent] = useState<{ team: 'children' | 'grinch'; amount: number; word: string; user: string; wasPresent?: boolean; queuedPresent?: boolean; isCoal?: boolean } | null>(null);
+  const [holidayLastEvent, setHolidayLastEvent] = useState<{ team: 'children' | 'grinch'; amount: number; word: string; user: string; wasPresent?: boolean; queuedPresent?: boolean; isCoal?: boolean; ropeFrozen?: boolean } | null>(null);
   const [holidayNow, setHolidayNow] = useState<number>(() => Date.now());
   const [holidaySnowflakes, setHolidaySnowflakes] = useState<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
   const holidaySnowflakesRef = useRef<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
@@ -255,6 +323,8 @@ export default function App() {
   const [activeSnowflakes, setActiveSnowflakes] = useState<ActiveHolidaySnowflake[]>([]);
   const activeSnowflakesRef = useRef<ActiveHolidaySnowflake[]>([]);
   const nextSnowflakeSpawnAtRef = useRef<number>(0);
+  const [holidayFrozenRopes, setHolidayFrozenRopes] = useState<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
+  const holidayFrozenRopesRef = useRef<{ children: number; grinch: number }>({ children: 0, grinch: 0 });
   const [holidaySnowFrozenWords, setHolidaySnowFrozenWords] = useState<string[]>([]);
   const holidaySnowFrozenWordsRef = useRef<string[]>([]);
   const [holidayRoundMvps, setHolidayRoundMvps] = useState<{ children: string | null; grinch: string | null }>({ children: null, grinch: null });
@@ -267,6 +337,92 @@ export default function App() {
     holidaySnowNoticeRef.current = payload;
     setHolidaySnowNotice(payload);
   }, []);
+
+  // Easter Mode States ("Jajko Niespodzianka": FFA Survival + !join + !cel + Ticking Stink Bomb)
+  const [easterAlivePlayers, setEasterAlivePlayers] = useState<string[]>([]);
+  const easterAlivePlayersRef = useRef<string[]>([]);
+  const [easterEliminatedPlayers, setEasterEliminatedPlayers] = useState<Array<{ username: string; round: number }>>([]);
+  const easterEliminatedPlayersRef = useRef<Array<{ username: string; round: number }>>([]);
+  const [easterHiddenEggWord, setEasterHiddenEggWord] = useState<string | null>(null);
+  const easterHiddenEggWordRef = useRef<string | null>(null);
+  const [easterEggFinder, setEasterEggFinder] = useState<string | null>(null);
+  const easterEggFinderRef = useRef<string | null>(null);
+  const [easterEggOrigin, setEasterEggOrigin] = useState<{
+    reason: 'found_word' | 'round1_leader' | 'tie_draw' | 'zero_draw';
+    recipient: string;
+    word?: string;
+    points?: number;
+    tiedPlayers?: string[];
+  } | null>(null);
+  const easterEggOriginRef = useRef<{
+    reason: 'found_word' | 'round1_leader' | 'tie_draw' | 'zero_draw';
+    recipient: string;
+    word?: string;
+    points?: number;
+    tiedPlayers?: string[];
+  } | null>(null);
+  const [easterEggHolder, setEasterEggHolder] = useState<string | null>(null);
+  const easterEggHolderRef = useRef<string | null>(null);
+  const [easterEggTimeLeft, setEasterEggTimeLeft] = useState<number>(EASTER_EGG_MAX_TIME);
+  const easterEggTimeLeftRef = useRef<number>(EASTER_EGG_MAX_TIME);
+  const [easterMatchWinner, setEasterMatchWinner] = useState<string | null>(null);
+  const easterMatchWinnerRef = useRef<string | null>(null);
+  const [easterLastEvent, setEasterLastEvent] = useState<{ type: 'found' | 'pass' | 'boom' | 'reveal' | 'respawn'; message: string } | null>(null);
+  const [easterStinkExplosion, setEasterStinkExplosion] = useState<{ show: boolean; victimName: string }>({ show: false, victimName: '' });
+  const [easterPassOverlay, setEasterPassOverlay] = useState<{
+    show: boolean;
+    fromPlayer: string;
+    toPlayer: string;
+    word: string;
+    bonusSeconds: number;
+    newSecondsLeft: number;
+  }>({
+    show: false,
+    fromPlayer: '',
+    toPlayer: '',
+    word: '',
+    bonusSeconds: EASTER_EGG_PASS_BONUS,
+    newSecondsLeft: EASTER_EGG_MAX_TIME
+  });
+  const [easterTargetIntro, setEasterTargetIntro] = useState<{
+    show: boolean;
+    targetName: string;
+    targetNumber: number;
+    pickedBy: string;
+    bombSeconds: number;
+  }>({
+    show: false,
+    targetName: '',
+    targetNumber: 1,
+    pickedBy: '',
+    bombSeconds: EASTER_EGG_MAX_TIME
+  });
+  const easterLowTimeRevealDoneRef = useRef<boolean>(false);
+  const easterExplosionPauseRef = useRef<boolean>(false);
+  const easterExplosionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const easterPassPauseRef = useRef<boolean>(false);
+  const easterPassTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const easterTargetIntroPauseRef = useRef<boolean>(false);
+  const easterTargetIntroTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Valentine Mode ("Walentynkowe Duety — Bicie Serc")
+  const [valentineLobbyPairs, setValentineLobbyPairs] = useState<Array<{ id: string; player1: string; player2: string }>>([]);
+  const [valentineLobbyBachelor, setValentineLobbyBachelor] = useState<string | null>(null);
+  const [valentineSelectedPlayer, setValentineSelectedPlayer] = useState<string | null>(null);
+  const [valentinePairs, setValentinePairs] = useState<ValentinePair[]>([]);
+  const valentinePairsRef = useRef<ValentinePair[]>([]);
+  const [valentineBachelors, setValentineBachelors] = useState<ValentineBachelor[]>([]);
+  const valentineBachelorsRef = useRef<ValentineBachelor[]>([]);
+  const [valentineAmor, setValentineAmor] = useState<ValentineAmor | null>(null);
+  const valentineAmorRef = useRef<ValentineAmor | null>(null);
+  const [valentineAmorWords, setValentineAmorWords] = useState<string[]>([]);
+  const valentineAmorWordsRef = useRef<string[]>([]);
+  const [valentineWinner, setValentineWinner] = useState<ValentineWinner | null>(null);
+  const valentineWinnerRef = useRef<ValentineWinner | null>(null);
+  const [valentineLastEvent, setValentineLastEvent] = useState<{ type: 'pulse' | 'penalty' | 'divorce' | 'bachelor' | 'win'; message: string } | null>(null);
+  const valentineInitialPairCountRef = useRef<number>(0);
+  const valentinePairRoundAnsweredRef = useRef<Record<string, number>>({});
+  const valentineRoundStartPulseRef = useRef<Record<string, number>>({});
 
   // Host toggle and mode for Team Combo Streak (default: FALSE / wyłączone)
   const [enableTeamStreak, setEnableTeamStreak] = useState<boolean>(() => {
@@ -347,39 +503,128 @@ export default function App() {
   const [isDevAuthorized, setIsDevAuthorized] = useState(false);
   const [devPasswordInput, setDevPasswordInput] = useState("");
   const [devCustomGuessWord, setDevCustomGuessWord] = useState("");
+  const [devEasterHolderText, setDevEasterHolderText] = useState("");
   const [isHolidayDate, setIsHolidayDate] = useState<boolean>(() => isWithinHolidayPeriod());
   const [devForceHolidayTheme, setDevForceHolidayTheme] = useState<boolean>(() => {
     return localStorage.getItem('devForceHolidayTheme') === 'true';
   });
+  const [isEasterDate, setIsEasterDate] = useState<boolean>(() => isWithinEasterPeriod());
+  const [devForceEasterTheme, setDevForceEasterTheme] = useState<boolean>(() => {
+    return localStorage.getItem('devForceEasterTheme') === 'true';
+  });
+  const [isValentineDate, setIsValentineDate] = useState<boolean>(() => isWithinValentinePeriod());
+  const [devForceValentineTheme, setDevForceValentineTheme] = useState<boolean>(() => {
+    return localStorage.getItem('devForceValentineTheme') === 'true';
+  });
+  const [devForceHolidayPreview, setDevForceHolidayPreview] = useState<boolean>(() => localStorage.getItem('devForceHolidayPreview') === 'true');
+  const [devForceEasterPreview, setDevForceEasterPreview] = useState<boolean>(() => localStorage.getItem('devForceEasterPreview') === 'true');
+  const [devForceValentinePreview, setDevForceValentinePreview] = useState<boolean>(() => localStorage.getItem('devForceValentinePreview') === 'true');
+
   useEffect(() => {
     localStorage.setItem('devForceHolidayTheme', String(devForceHolidayTheme));
   }, [devForceHolidayTheme]);
   useEffect(() => {
-    const checkDate = () => setIsHolidayDate(isWithinHolidayPeriod());
-    checkDate();
-    const timer = setInterval(checkDate, 60000);
+    localStorage.setItem('devForceEasterTheme', String(devForceEasterTheme));
+  }, [devForceEasterTheme]);
+  useEffect(() => {
+    localStorage.setItem('devForceValentineTheme', String(devForceValentineTheme));
+  }, [devForceValentineTheme]);
+  useEffect(() => {
+    localStorage.setItem('devForceHolidayPreview', String(devForceHolidayPreview));
+  }, [devForceHolidayPreview]);
+  useEffect(() => {
+    localStorage.setItem('devForceEasterPreview', String(devForceEasterPreview));
+  }, [devForceEasterPreview]);
+  useEffect(() => {
+    localStorage.setItem('devForceValentinePreview', String(devForceValentinePreview));
+  }, [devForceValentinePreview]);
+
+  const now = new Date();
+  const year = now.getFullYear();
+  const holidayStart = new Date(year, 11, 6);
+  const holidayTeaserStart = new Date(year, 10, 29);
+  const isHolidaySoon = (now >= holidayTeaserStart && now < holidayStart) || devForceHolidayPreview;
+
+  const valWindow = getValentinePeriodWindow(year);
+  const valTeaserStart = new Date(valWindow.start.getTime() - 7 * 24 * 3600 * 1000);
+  const isValentineSoon = (now >= valTeaserStart && now < valWindow.start) || devForceValentinePreview;
+
+  const easterWindow = getEasterPeriodWindow(year);
+  const easterTeaserStart = new Date(easterWindow.start.getTime() - 7 * 24 * 3600 * 1000);
+  const isEasterSoon = (now >= easterTeaserStart && now < easterWindow.start) || devForceEasterPreview;
+  useEffect(() => {
+    const checkDates = () => {
+      setIsHolidayDate(isWithinHolidayPeriod());
+      setIsEasterDate(isWithinEasterPeriod());
+      setIsValentineDate(isWithinValentinePeriod());
+    };
+    checkDates();
+    const timer = setInterval(checkDates, 60000);
     return () => clearInterval(timer);
   }, []);
-  const isHolidayActive = isHolidayDate || devForceHolidayTheme;
+
+  // Theme resolution: explicit Dev force wins over calendar date so any season can be previewed year-round
+  const isValentineActive = devForceValentineTheme || (!devForceEasterTheme && !devForceHolidayTheme && !isHolidayDate && !isEasterDate && isValentineDate);
+  const isEasterActive = !isValentineActive && (devForceEasterTheme || (!devForceHolidayTheme && !isHolidayDate && isEasterDate));
+  const isHolidayActive = !isValentineActive && !isEasterActive && (devForceHolidayTheme || isHolidayDate);
   const isHolidayActiveRef = useRef(isHolidayActive);
+  const isEasterActiveRef = useRef(isEasterActive);
+  const isValentineActiveRef = useRef(isValentineActive);
   useEffect(() => {
     isHolidayActiveRef.current = isHolidayActive;
+    isEasterActiveRef.current = isEasterActive;
+    isValentineActiveRef.current = isValentineActive;
     if (isHolidayActive) {
       document.documentElement.classList.add('theme-christmas');
     } else {
       document.documentElement.classList.remove('theme-christmas');
       if (gameModeRef.current === 'holiday' && gameStateRef.current === 'lobby') {
         setGameMode('solo');
+        setLobbyView('home');
+        localStorage.setItem('gameMode', 'solo');
+      }
+    }
+    if (isEasterActive) {
+      document.documentElement.classList.add('theme-easter');
+    } else {
+      document.documentElement.classList.remove('theme-easter');
+      if (gameModeRef.current === 'easter' && gameStateRef.current === 'lobby') {
+        setGameMode('solo');
+        setLobbyView('home');
+        localStorage.setItem('gameMode', 'solo');
+      }
+    }
+    if (isValentineActive) {
+      document.documentElement.classList.add('theme-valentine');
+    } else {
+      document.documentElement.classList.remove('theme-valentine');
+      if (gameModeRef.current === 'valentine' && gameStateRef.current === 'lobby') {
+        setGameMode('solo');
+        setLobbyView('home');
         localStorage.setItem('gameMode', 'solo');
       }
     }
     return () => {
       document.documentElement.classList.remove('theme-christmas');
+      document.documentElement.classList.remove('theme-easter');
+      document.documentElement.classList.remove('theme-valentine');
     };
-  }, [isHolidayActive]);
+  }, [isHolidayActive, isEasterActive, isValentineActive]);
+
+  useEffect(() => {
+    if (!isHolidayActive && statsTab === 'holiday') {
+      setStatsTab('world');
+    } else if (!isEasterActive && statsTab === 'easter') {
+      setStatsTab('world');
+    } else if (!isValentineActive && statsTab === 'valentine') {
+      setStatsTab('world');
+    }
+  }, [isHolidayActive, isEasterActive, isValentineActive, statsTab]);
 
   const currentHolidaySeasonId = getHolidaySeasonId();
   const [blizzardMode, setBlizzardMode] = useState<boolean>(false);
+  const [easterBreezeMode, setEasterBreezeMode] = useState<boolean>(false);
+  const [valentineBreezeMode, setValentineBreezeMode] = useState<boolean>(false);
 
   // Automatic random gentle blizzard ("Zamieć") bursts during holiday edition
   useEffect(() => {
@@ -412,6 +657,37 @@ export default function App() {
     };
   }, [isHolidayActive]);
 
+  // Automatic random gentle spring breeze during Easter theme
+  useEffect(() => {
+    if (!isEasterActive) {
+      setEasterBreezeMode(false);
+      return;
+    }
+
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const scheduleNext = (currentlyOn: boolean) => {
+      if (cancelled) return;
+      const delayMs = currentlyOn
+        ? 9000 + Math.random() * 6000
+        : 20000 + Math.random() * 24000;
+      timerId = setTimeout(() => {
+        if (cancelled) return;
+        const nextState = !currentlyOn;
+        setEasterBreezeMode(nextState);
+        scheduleNext(nextState);
+      }, delayMs);
+    };
+
+    scheduleNext(false);
+
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [isEasterActive]);
+
   const [gustActive, setGustActive] = useState<boolean>(false);
   const gustTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerSnowGust = useCallback((ms: number = 3200) => {
@@ -434,6 +710,39 @@ export default function App() {
     }, ms);
   }, []);
 
+  const [showEasterBunny, setShowEasterBunny] = useState<boolean>(false);
+  const easterBunnyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerEasterBunny = useCallback((ms: number = 6400) => {
+    if (!isEasterActiveRef.current) return;
+    if (easterBunnyTimeoutRef.current) clearTimeout(easterBunnyTimeoutRef.current);
+    setShowEasterBunny(true);
+    easterBunnyTimeoutRef.current = setTimeout(() => {
+      setShowEasterBunny(false);
+    }, ms);
+  }, []);
+
+  const [showValentineCupid, setShowValentineCupid] = useState<boolean>(false);
+  const valentineCupidTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerValentineCupid = useCallback((ms: number = 4800) => {
+    if (!isValentineActiveRef.current) return;
+    if (valentineCupidTimeoutRef.current) clearTimeout(valentineCupidTimeoutRef.current);
+    setShowValentineCupid(true);
+    valentineCupidTimeoutRef.current = setTimeout(() => {
+      setShowValentineCupid(false);
+    }, ms);
+  }, []);
+
+  const [valentineArrowStrikeKey, setValentineArrowStrikeKey] = useState<number>(0);
+  const valentineArrowStrikeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerValentineArrowStrike = useCallback(() => {
+    if (!isValentineActiveRef.current) return;
+    if (valentineArrowStrikeTimeoutRef.current) clearTimeout(valentineArrowStrikeTimeoutRef.current);
+    setValentineArrowStrikeKey(Date.now());
+    valentineArrowStrikeTimeoutRef.current = setTimeout(() => {
+      setValentineArrowStrikeKey(0);
+    }, 1700);
+  }, []);
+
   const [holidayCompanionReaction, setHolidayCompanionReaction] = useState<HolidayCompanionReaction | null>(null);
   const companionReactionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerCompanionReaction = useCallback((side: 'children' | 'grinch', type: 'present' | 'coal', byUser?: string) => {
@@ -450,11 +759,17 @@ export default function App() {
     return () => {
       if (gustTimeoutRef.current) clearTimeout(gustTimeoutRef.current);
       if (santaSleighTimeoutRef.current) clearTimeout(santaSleighTimeoutRef.current);
+      if (easterBunnyTimeoutRef.current) clearTimeout(easterBunnyTimeoutRef.current);
+      if (valentineCupidTimeoutRef.current) clearTimeout(valentineCupidTimeoutRef.current);
       if (companionReactionTimeoutRef.current) clearTimeout(companionReactionTimeoutRef.current);
+      if (easterExplosionTimeoutRef.current) clearTimeout(easterExplosionTimeoutRef.current);
+      if (easterPassTimeoutRef.current) clearTimeout(easterPassTimeoutRef.current);
+      if (easterTargetIntroTimeoutRef.current) clearTimeout(easterTargetIntroTimeoutRef.current);
     };
   }, []);
 
   const [holidayTreeStage, setHolidayTreeStage] = useState<number>(0);
+  const [easterBasketStage, setEasterBasketStage] = useState<number>(0);
   const effectiveTreeStage = gameMode === 'holiday'
     ? Math.min(10, holidayTreeStage + holidayPresents.children + holidayPresents.grinch)
     : Math.min(10, holidayTreeStage);
@@ -469,7 +784,7 @@ export default function App() {
     right: null
   });
 
-  const randomizeHolidayAvatars = useCallback((modeOverride?: 'solo' | 'teams' | 'holiday', freshSession = false) => {
+  const randomizeHolidayAvatars = useCallback((modeOverride?: GameMode, freshSession = false) => {
     setHolidayAvatarPair(prev => {
       const pickNext = (prevIdx: number, len: number) => {
         if (len <= 1) return 0;
@@ -515,7 +830,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (gameState !== 'playing' || gameMode !== 'solo') return;
+    if (gameState !== 'playing' || (gameMode !== 'solo' && gameMode !== 'hardcore')) return;
     const activePool = Array.from(new Set([
       ...Object.keys(sessionScores || {}),
       ...foundWords.map(fw => fw.user).filter(Boolean)
@@ -880,6 +1195,7 @@ export default function App() {
 
   const exitToLobby = useCallback(() => {
     setGameState('lobby');
+    setLobbyView('home');
     setFoundWords([]);
     setSessionScores({});
     setLevelIndex(0);
@@ -889,7 +1205,6 @@ export default function App() {
     setHints({});
     setIsTimeFrozen(false);
     setBlockedPlayer(null);
-    setSessionShields({});
     setTeamRound(1);
     setRopePosition(50);
     setTeamScores({ blue: 0, red: 0 });
@@ -923,12 +1238,65 @@ export default function App() {
     setActiveSnowflakes([]);
     activeSnowflakesRef.current = [];
     nextSnowflakeSpawnAtRef.current = 0;
+    setHolidayFrozenRopes({ children: 0, grinch: 0 });
+    holidayFrozenRopesRef.current = { children: 0, grinch: 0 };
     setHolidaySnowFrozenWords([]);
     holidaySnowFrozenWordsRef.current = [];
     setHolidayRoundMvps({ children: null, grinch: null });
     holidayRoundMvpsRef.current = { children: null, grinch: null };
     setHolidaySnowNotice(null);
     holidaySnowNoticeRef.current = null;
+    if (easterExplosionTimeoutRef.current) {
+      clearTimeout(easterExplosionTimeoutRef.current);
+      easterExplosionTimeoutRef.current = null;
+    }
+    if (easterPassTimeoutRef.current) {
+      clearTimeout(easterPassTimeoutRef.current);
+      easterPassTimeoutRef.current = null;
+    }
+    if (easterTargetIntroTimeoutRef.current) {
+      clearTimeout(easterTargetIntroTimeoutRef.current);
+      easterTargetIntroTimeoutRef.current = null;
+    }
+    setEasterAlivePlayers([]);
+    easterAlivePlayersRef.current = [];
+    setEasterEliminatedPlayers([]);
+    easterEliminatedPlayersRef.current = [];
+    setEasterHiddenEggWord(null);
+    easterHiddenEggWordRef.current = null;
+    setEasterEggFinder(null);
+    easterEggFinderRef.current = null;
+    setEasterEggOrigin(null);
+    easterEggOriginRef.current = null;
+    setEasterEggHolder(null);
+    easterEggHolderRef.current = null;
+    setEasterEggTimeLeft(EASTER_EGG_MAX_TIME);
+    easterEggTimeLeftRef.current = EASTER_EGG_MAX_TIME;
+    setEasterMatchWinner(null);
+    easterMatchWinnerRef.current = null;
+    setEasterLastEvent(null);
+    setEasterStinkExplosion({ show: false, victimName: '' });
+    setEasterPassOverlay(prev => ({ ...prev, show: false }));
+    setEasterTargetIntro(prev => ({ ...prev, show: false }));
+    easterLowTimeRevealDoneRef.current = false;
+    easterExplosionPauseRef.current = false;
+    easterPassPauseRef.current = false;
+    easterTargetIntroPauseRef.current = false;
+    setValentinePairs([]);
+    valentinePairsRef.current = [];
+    setValentineBachelors([]);
+    valentineBachelorsRef.current = [];
+    setValentineAmor(null);
+    valentineAmorRef.current = null;
+    setValentineAmorWords([]);
+    valentineAmorWordsRef.current = [];
+    setValentineWinner(null);
+    valentineWinnerRef.current = null;
+    setValentineLastEvent(null);
+    setValentineSelectedPlayer(null);
+    valentineInitialPairCountRef.current = 0;
+    valentinePairRoundAnsweredRef.current = {};
+    valentineRoundStartPulseRef.current = {};
     matchEndingRef.current = false;
     teamMatchWinnerRef.current = null;
     teamWinReasonRef.current = null;
@@ -940,7 +1308,6 @@ export default function App() {
   const currentLevelRef = useRef(currentLevel);
   const foundWordsRef = useRef(foundWords);
   const sessionScoresRef = useRef(sessionScores);
-  const sessionShieldsRef = useRef(sessionShields);
   const awardProcessedRef = useRef(false);
   const sessionAwardedRef = useRef(false);
   const levelIndexRef = useRef(levelIndex);
@@ -968,7 +1335,6 @@ export default function App() {
   currentLevelRef.current = currentLevel;
   foundWordsRef.current = foundWords;
   sessionScoresRef.current = sessionScores;
-  sessionShieldsRef.current = sessionShields;
   levelIndexRef.current = levelIndex;
   gameModeRef.current = gameMode;
   teamLobbyPlayersRef.current = teamLobbyPlayers;
@@ -980,6 +1346,19 @@ export default function App() {
   teamWinReasonRef.current = teamWinReason;
   teamRoundRef.current = teamRound;
   teamPlayerStatsRef.current = teamPlayerStats;
+  easterAlivePlayersRef.current = easterAlivePlayers;
+  easterEliminatedPlayersRef.current = easterEliminatedPlayers;
+  easterHiddenEggWordRef.current = easterHiddenEggWord;
+  easterEggFinderRef.current = easterEggFinder;
+  easterEggOriginRef.current = easterEggOrigin;
+  easterEggHolderRef.current = easterEggHolder;
+  easterEggTimeLeftRef.current = easterEggTimeLeft;
+  easterMatchWinnerRef.current = easterMatchWinner;
+  valentinePairsRef.current = valentinePairs;
+  valentineBachelorsRef.current = valentineBachelors;
+  valentineAmorRef.current = valentineAmor;
+  valentineAmorWordsRef.current = valentineAmorWords;
+  valentineWinnerRef.current = valentineWinner;
 
   const totalLettersRef = useRef(0);
   totalLettersRef.current = totalLettersInLevel;
@@ -1137,6 +1516,247 @@ export default function App() {
     }, {} as Record<string, number>);
     const sortedRound = (Object.entries(contributors) as [string, number][]).sort((a, b) => b[1] - a[1]);
 
+    // Easter Mode ("Jajko Niespodzianka") Round 1 Fallback Finder & Survival Tracking
+    if (gameModeRef.current === 'easter') {
+      if (easterPassTimeoutRef.current) {
+        clearTimeout(easterPassTimeoutRef.current);
+        easterPassTimeoutRef.current = null;
+      }
+      easterPassPauseRef.current = false;
+      setEasterPassOverlay(prev => ({ ...prev, show: false }));
+      if (teamRoundRef.current === 1 && !easterEggFinderRef.current) {
+        const aliveMap = new Map<string, string>(
+          easterAlivePlayersRef.current.map((p): [string, string] => [p.toLowerCase(), p])
+        );
+        const aliveScored = sortedRound.filter(([uKey, pts]) => aliveMap.has(uKey) && pts > 0);
+        let fallbackFinder: string | undefined;
+        let eventMessage = '';
+
+        let fallbackOrigin: {
+          reason: 'round1_leader' | 'tie_draw' | 'zero_draw';
+          recipient: string;
+          points?: number;
+          tiedPlayers?: string[];
+        } | null = null;
+
+        if (aliveScored.length > 0) {
+          const maxPts = aliveScored[0][1];
+          const tiedLeaders = aliveScored
+            .filter(([_, pts]) => pts === maxPts)
+            .map(([uKey]) => aliveMap.get(uKey))
+            .filter((name): name is string => typeof name === 'string' && name.length > 0);
+
+          if (tiedLeaders.length > 1) {
+            fallbackFinder = tiedLeaders[Math.floor(Math.random() * tiedLeaders.length)];
+            const tiedLabel =
+              tiedLeaders.length <= 3
+                ? tiedLeaders.join(' vs ')
+                : `${tiedLeaders.slice(0, 3).join(', ')} (+${tiedLeaders.length - 3})`;
+            eventMessage = `🎲 Nikt nie trafił jajka! Remis liderów (${tiedLabel} • po ${maxPts} pkt) → wylosowano: ${fallbackFinder}!`;
+            fallbackOrigin = {
+              reason: 'tie_draw',
+              recipient: fallbackFinder,
+              points: maxPts,
+              tiedPlayers: tiedLeaders
+            };
+          } else {
+            fallbackFinder = tiedLeaders[0];
+            eventMessage = `👑 Nikt nie trafił ukrytego jajka — trafia ono do lidera Rundy 1: ${fallbackFinder} (${maxPts} pkt)!`;
+            fallbackOrigin = {
+              reason: 'round1_leader',
+              recipient: fallbackFinder,
+              points: maxPts
+            };
+          }
+        } else {
+          const alivePlayers = easterAlivePlayersRef.current;
+          if (alivePlayers.length > 0) {
+            fallbackFinder = alivePlayers[Math.floor(Math.random() * alivePlayers.length)];
+            eventMessage = `🎲 Nikt nie trafił jajka ani hasła w Rundzie 1 — wylosowano gracza: ${fallbackFinder}!`;
+            fallbackOrigin = {
+              reason: 'zero_draw',
+              recipient: fallbackFinder
+            };
+          }
+        }
+
+        if (fallbackFinder && fallbackOrigin) {
+          easterEggFinderRef.current = fallbackFinder;
+          setEasterEggFinder(fallbackFinder);
+          easterEggOriginRef.current = fallbackOrigin;
+          setEasterEggOrigin(fallbackOrigin);
+          setEasterLastEvent({
+            type: 'found',
+            message: eventMessage
+          });
+          showFeedback(eventMessage, 'success');
+        }
+      }
+      if (!easterMatchWinnerRef.current) {
+        matchEndingRef.current = false;
+      }
+    }
+
+    // Valentine Mode ("Walentynkowe Duety — Bicie Serc") Round Pulse & Divorce Resolution
+    if (gameModeRef.current === 'valentine') {
+      const roundNum = teamRoundRef.current;
+      const isOddRound = roundNum % 2 === 1;
+      const newlyDivorced: ValentineBachelor[] = [];
+      let penaltyCount = 0;
+
+      const updatedPairs: ValentinePair[] = valentinePairsRef.current.map(pair => {
+        if (!pair.alive) {
+          return { ...pair, lastRoundBrokeUp: false };
+        }
+        const responder = isOddRound ? pair.player1 : pair.player2;
+        const wordsAnswered = valentinePairRoundAnsweredRef.current[pair.id] || 0;
+        const startPulse = valentineRoundStartPulseRef.current[pair.id] ?? pair.pulse;
+
+        if (wordsAnswered === 0) {
+          penaltyCount += 1;
+          const nextPulse = Math.max(0, pair.pulse - 20);
+          const totalDelta = nextPulse - startPulse;
+          if (nextPulse <= 0) {
+            newlyDivorced.push(
+              { username: pair.player1, score: pair.player1Score, origin: 'divorced', divorcedFromRound: roundNum },
+              { username: pair.player2, score: pair.player2Score, origin: 'divorced', divorcedFromRound: roundNum }
+            );
+            return {
+              ...pair,
+              pulse: 0,
+              alive: false,
+              eliminatedRound: roundNum,
+              lastRoundWords: 0,
+              lastRoundPulseDelta: totalDelta,
+              lastRoundMissedPenalty: true,
+              lastRoundBrokeUp: true,
+              lastRoundResponder: responder
+            };
+          }
+          return {
+            ...pair,
+            pulse: nextPulse,
+            lastRoundWords: 0,
+            lastRoundPulseDelta: totalDelta,
+            lastRoundMissedPenalty: true,
+            lastRoundBrokeUp: false,
+            lastRoundResponder: responder
+          };
+        }
+
+        const totalDelta = pair.pulse - startPulse;
+        return {
+          ...pair,
+          lastRoundWords: wordsAnswered,
+          lastRoundPulseDelta: totalDelta,
+          lastRoundMissedPenalty: false,
+          lastRoundBrokeUp: false,
+          lastRoundResponder: responder
+        };
+      });
+
+      let promotedAmor: ValentineAmor | null = null;
+      if (!valentineAmorRef.current && newlyDivorced.length > 0) {
+        const pickedIndex = Math.floor(Math.random() * newlyDivorced.length);
+        const pickedPlayer = newlyDivorced[pickedIndex];
+        promotedAmor = {
+          username: pickedPlayer.username,
+          score: pickedPlayer.score,
+          chargeWords: 0,
+          arrows: 0,
+          promotedFromRound: roundNum
+        };
+        valentineAmorRef.current = promotedAmor;
+        setValentineAmor(promotedAmor);
+      }
+
+      const divorcedForBachelors = promotedAmor
+        ? newlyDivorced.filter(nb => nb.username.toLowerCase() !== promotedAmor!.username.toLowerCase())
+        : newlyDivorced;
+
+      const updatedBachelors = [...valentineBachelorsRef.current];
+      divorcedForBachelors.forEach(nb => {
+        if (!updatedBachelors.some(b => b.username.toLowerCase() === nb.username.toLowerCase())) {
+          updatedBachelors.push(nb);
+        }
+      });
+
+      valentinePairsRef.current = updatedPairs;
+      setValentinePairs(updatedPairs);
+      valentineBachelorsRef.current = updatedBachelors;
+      setValentineBachelors(updatedBachelors);
+
+      const alivePairs = updatedPairs.filter(p => p.alive);
+      const initialPairCount = valentineInitialPairCountRef.current;
+      let valWinner: ValentineWinner | null = null;
+
+      if ((initialPairCount >= 2 && alivePairs.length === 1) || (initialPairCount < 2 && alivePairs.length === 1 && newlyDivorced.length > 0)) {
+        const lastPair = alivePairs[0];
+        valWinner = {
+          type: 'pair',
+          pair: lastPair,
+          winners: [lastPair.player1, lastPair.player2]
+        };
+      } else if (alivePairs.length === 0) {
+        valWinner = {
+          type: 'none',
+          winners: []
+        };
+      }
+
+      if (valWinner) {
+        valentineWinnerRef.current = valWinner;
+        setValentineWinner(valWinner);
+        matchEndingRef.current = true;
+        if (valWinner.type === 'pair' && valWinner.pair) {
+          setValentineLastEvent({
+            type: 'win',
+            message: `💘 ZWYCIĘSKA PARA: ${valWinner.pair.player1} & ${valWinner.pair.player2} (${valWinner.pair.pulse}% pulsu)!`
+          });
+        } else {
+          const noWinnerMsg = '💔 WSZYSTKIE PARY ROZPADŁY SIĘ DO 0%! NIKT NIE WYGRAŁ GRY!';
+          setValentineLastEvent({
+            type: 'divorce',
+            message: noWinnerMsg
+          });
+          showFeedback(noWinnerMsg, 'hazard');
+        }
+      } else {
+        valentineWinnerRef.current = null;
+        setValentineWinner(null);
+        matchEndingRef.current = false;
+        if (newlyDivorced.length > 0) {
+          const bachelorNames = divorcedForBachelors.map(d => d.username).join(', ');
+          if (promotedAmor) {
+            const msg = bachelorNames
+              ? `💘 ROZSTANIE (0%)! ${promotedAmor.username} ZOSTAŁ AMOREM • Nowi Kawalerowie: ${bachelorNames}`
+              : `💘 ROZSTANIE (0%)! ${promotedAmor.username} ZOSTAŁ AMOREM!`;
+            setValentineLastEvent({ type: 'divorce', message: msg });
+            showFeedback(msg, 'hazard');
+          } else {
+            setValentineLastEvent({
+              type: 'divorce',
+              message: `💔 ROZSTANIE (0% PULSU)! Nowi Kawalerowie: ${bachelorNames}`
+            });
+            showFeedback(`💔 ROZSTANIE DO 0%! Nowi Kawalerowie: ${bachelorNames}`, 'hazard');
+          }
+        } else if (penaltyCount > 0) {
+          setValentineLastEvent({
+            type: 'penalty',
+            message: `💓 -20% PULSU dla ${penaltyCount} ${penaltyCount === 1 ? 'pary bez odpowiedzi' : 'par bez odpowiedzi'} w Rundzie ${roundNum}!`
+          });
+        }
+      }
+
+      addDebugLog("Valentine Round Finished", {
+        round: roundNum,
+        alivePairs: alivePairs.length,
+        newlyDivorced: newlyDivorced.length,
+        promotedAmor: promotedAmor?.username || null,
+        winner: valWinner
+      });
+    }
+
     // Prepare team MVP awards BEFORE the React state updater.
     // State updater callbacks must stay pure: React StrictMode may invoke them twice.
     const teamWinner = roundTeamWinner || teamMatchWinnerRef.current;
@@ -1163,13 +1783,16 @@ export default function App() {
       const next = { ...prev };
       const roundPlayerSet = new Set(Object.keys(contributors));
 
-      // Update maxLevelReached for all contributors in this round (ONLY in classic mode)
-      if (gameModeRef.current === 'solo') {
+      // Update maxLevelReached (classic solo) or maxHardcoreLevelReached (hardcore mode)
+      if (gameModeRef.current === 'solo' || gameModeRef.current === 'hardcore') {
+        const isHardcoreRound = gameModeRef.current === 'hardcore';
         roundPlayerSet.forEach(userKey => {
           if (next[userKey]) {
             next[userKey] = {
               ...next[userKey],
-              maxLevelReached: Math.max(next[userKey].maxLevelReached || 0, levelIndex + 1)
+              ...(isHardcoreRound
+                ? { maxHardcoreLevelReached: Math.max(next[userKey].maxHardcoreLevelReached || 0, levelIndex + 1) }
+                : { maxLevelReached: Math.max(next[userKey].maxLevelReached || 0, levelIndex + 1) })
             };
           }
         });
@@ -1188,8 +1811,12 @@ export default function App() {
         }
       }
 
-      // 2. Award Participation and Streaks ONLY on Success (or on Team/Holiday match)
-      const isOngoingTeamMatch = (gameModeRef.current === 'teams' && !teamWinner) || gameModeRef.current === 'holiday';
+      // 2. Award Participation and Streaks ONLY on Success (or on Team/Holiday/Easter/Valentine ongoing match)
+      const isOngoingTeamMatch =
+        (gameModeRef.current === 'teams' && !teamWinner) ||
+        gameModeRef.current === 'holiday' ||
+        gameModeRef.current === 'easter' ||
+        (gameModeRef.current === 'valentine' && valentineWinnerRef.current?.type !== 'none');
 
       // Award +1 Team MVP to the highest-scoring player on each team.
       // Only players with >0 points qualify; empty teams receive no MVP.
@@ -1206,7 +1833,6 @@ export default function App() {
             currentStreak: 0,
             maxStreak: 0,
             maxLevelReached: 0,
-            totalShields: 0,
             teamMvp: 0,
             blueTeamMvp: 0,
             redTeamMvp: 0,
@@ -1232,7 +1858,6 @@ export default function App() {
             currentStreak: 0,
             maxStreak: 0,
             maxLevelReached: 0,
-            totalShields: 0,
             teamMvp: 0,
             blueTeamMvp: 0,
             redTeamMvp: 0,
@@ -1246,6 +1871,54 @@ export default function App() {
           addDebugLog("Awarded RED TEAM MVP (+1)", { user: redMvpUser, totalMvp: next[k].teamMvp, redMvp: next[k].redTeamMvp });
         }
         
+      }
+
+      const easterWinnerName = gameModeRef.current === 'easter' ? easterMatchWinnerRef.current : null;
+      if (easterWinnerName) {
+        const k = easterWinnerName.toLowerCase();
+        const cur = next[k] || {
+          displayName: easterWinnerName,
+          points: 0,
+          wins: 0,
+          roundWins: 0,
+          gameWins: 0,
+          masterWordWins: 0,
+          currentStreak: 0,
+          maxStreak: 0,
+          maxLevelReached: 0,
+          easterWins: 0,
+        };
+        next[k] = {
+          ...cur,
+          displayName: cur.displayName || easterWinnerName,
+          easterWins: (cur.easterWins || 0) + 1,
+        };
+        addDebugLog("Awarded EASTER SURVIVAL Win (+1)", { user: easterWinnerName, easterWins: next[k].easterWins });
+      }
+
+      const valWinnerNames = gameModeRef.current === 'valentine' && valentineWinnerRef.current ? valentineWinnerRef.current.winners : [];
+      if (valWinnerNames.length > 0) {
+        valWinnerNames.forEach(wName => {
+          const k = wName.toLowerCase();
+          const cur = next[k] || {
+            displayName: wName,
+            points: 0,
+            wins: 0,
+            roundWins: 0,
+            gameWins: 0,
+            masterWordWins: 0,
+            currentStreak: 0,
+            maxStreak: 0,
+            maxLevelReached: 0,
+            valentineWins: 0,
+          };
+          next[k] = {
+            ...cur,
+            displayName: cur.displayName || wName,
+            valentineWins: (cur.valentineWins || 0) + 1,
+          };
+          addDebugLog("Awarded VALENTINE Win (+1)", { user: wName, valentineWins: next[k].valentineWins });
+        });
       }
 
       if (isSuccess || isTeamWin || isOngoingTeamMatch) {
@@ -1299,9 +1972,21 @@ export default function App() {
     if (isHolidayActiveRef.current && isFull100Clear) {
       triggerSantaSleigh(7000);
     }
+    if (isEasterActiveRef.current && isFull100Clear) {
+      triggerEasterBunny(6400);
+    }
+    if (isValentineActiveRef.current && (isFull100Clear || (gameModeRef.current === 'valentine' && valentineWinnerRef.current?.type === 'pair'))) {
+      triggerValentineCupid(4800);
+    }
+    if (gameModeRef.current === 'valentine' && valentineWinnerRef.current?.type === 'pair') {
+      triggerConfetti(true);
+    }
 
     if (isHolidayActiveRef.current && (isSuccess || gameModeRef.current === 'teams' || gameModeRef.current === 'holiday')) {
       setHolidayTreeStage(prev => Math.min(10, prev + 1));
+    }
+    if (isEasterActiveRef.current && (isSuccess || gameModeRef.current === 'teams' || gameModeRef.current === 'easter')) {
+      setEasterBasketStage(prev => Math.min(10, prev + 1));
     }
     
     // Play round end sound
@@ -1314,12 +1999,20 @@ export default function App() {
       }
     } else if (gameModeRef.current === 'holiday') {
       playSound(AUDIO_PATHS.ROUND_SUCCESS, holidayWinnerRef.current ? 1 : 0.7);
+    } else if (gameModeRef.current === 'easter') {
+      playSound(AUDIO_PATHS.ROUND_SUCCESS, easterMatchWinnerRef.current ? 1 : 0.8);
+    } else if (gameModeRef.current === 'valentine') {
+      if (valentineWinnerRef.current?.type === 'none') {
+        playSound(AUDIO_PATHS.ROUND_FAILURE, 1);
+      } else {
+        playSound(AUDIO_PATHS.ROUND_SUCCESS, valentineWinnerRef.current?.type === 'pair' ? 1 : 0.8);
+      }
     } else {
       playSound(isSuccess ? AUDIO_PATHS.ROUND_SUCCESS : AUDIO_PATHS.ROUND_FAILURE, 1);
     }
-  }, [levelIndex, addDebugLog, playSound, triggerSantaSleigh]);
+  }, [levelIndex, addDebugLog, playSound, showFeedback, triggerSantaSleigh, triggerEasterBunny, triggerValentineCupid]);
 
-  // Holiday Mode 10s Exclusivity Ticker & Unlock Announcement
+  // Holiday Mode 15s Exclusivity Ticker & Unlock Announcement
   useEffect(() => {
     if (gameState !== 'playing' || gameMode !== 'holiday') return;
 
@@ -1346,6 +2039,16 @@ export default function App() {
         if (unlockedWords.length > 0) {
           showFeedback(`⏰ CZAS MINĄŁ! PREZENT "${unlockedWords[0]}" JEST OTWARTY DLA OBU DRUŻYN! 🎁`, "freeze");
         }
+      }
+
+      const curFrozenRopes = holidayFrozenRopesRef.current;
+      if ((curFrozenRopes.children > 0 && now >= curFrozenRopes.children) || (curFrozenRopes.grinch > 0 && now >= curFrozenRopes.grinch)) {
+        const nextFrozenRopes = {
+          children: curFrozenRopes.children > 0 && now >= curFrozenRopes.children ? 0 : curFrozenRopes.children,
+          grinch: curFrozenRopes.grinch > 0 && now >= curFrozenRopes.grinch ? 0 : curFrozenRopes.grinch
+        };
+        holidayFrozenRopesRef.current = nextFrozenRopes;
+        setHolidayFrozenRopes(nextFrozenRopes);
       }
     }, 500);
 
@@ -1422,7 +2125,7 @@ export default function App() {
         const summaryLabels = newlySpawned
           .map(p => `${p.ownerTeam === 'children' ? 'DZIECI' : 'GRINCH'} ("${p.word}")`)
           .join(' • ');
-        showFeedback(`🎁 ZALEGŁY PREZENT Z POPRZEDNIEJ RUNDY! ${summaryLabels} (50% LITER, 10s)!`, "success");
+        showFeedback(`🎁 ZALEGŁY PREZENT Z POPRZEDNIEJ RUNDY! ${summaryLabels} (50% LITER, 15s)!`, "success");
       }
 
       pendingHolidayPresentsRef.current = remainingQueue;
@@ -1526,16 +2229,176 @@ export default function App() {
     return () => clearInterval(simInterval);
   }, [gameState, gameMode, possibleAnswers]);
 
-  // Timer logic
+  // Assign hidden surprise egg word on Round 1 of Easter mode ("Jajko Niespodzianka")
+  useEffect(() => {
+    if (gameMode !== 'easter' || teamRound !== 1) return;
+    if (gameState !== 'countdown' && gameState !== 'playing') return;
+    if (possibleAnswers.length === 0 || easterEggFinderRef.current) return;
+
+    const currentHidden = easterHiddenEggWordRef.current;
+    if (currentHidden && possibleAnswers.includes(currentHidden)) return;
+
+    const unguessed = possibleAnswers.filter(w => !processedWordsInRoundRef.current.has(w));
+    const nonMaster = unguessed.filter(w => w !== currentLevel.masterWord);
+    const pool = nonMaster.length > 0 ? nonMaster : (unguessed.length > 0 ? unguessed : possibleAnswers);
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    easterHiddenEggWordRef.current = picked;
+    setEasterHiddenEggWord(picked);
+  }, [gameMode, teamRound, gameState, possibleAnswers, currentLevel.masterWord]);
+
+  // Easter Panic Reveal: when bomb timer drops strictly below 10s, reveal letters on 30% of random unguessed words
+  const revealEasterPanicHints = useCallback(() => {
+    if (easterLowTimeRevealDoneRef.current) return;
+    easterLowTimeRevealDoneRef.current = true;
+
+    const unguessed = possibleAnswersRef.current.filter(w => !processedWordsInRoundRef.current.has(w));
+    if (unguessed.length === 0) return;
+
+    const pickCount = Math.max(1, Math.ceil(unguessed.length * 0.3));
+    const chosenWords = [...unguessed].sort(() => Math.random() - 0.5).slice(0, pickCount);
+
+    setHints(prev => {
+      const next = { ...prev };
+      chosenWords.forEach(word => {
+        const existing = next[word] || [];
+        const desired = Math.min(Math.max(1, word.length - 1), Math.max(1, Math.ceil(word.length * 0.45)));
+        const indices = [...existing];
+        const remaining = Array.from({ length: word.length }, (_, i) => i)
+          .filter(i => !indices.includes(i))
+          .sort(() => Math.random() - 0.5);
+        while (indices.length < desired && remaining.length > 0) {
+          const idx = remaining.pop();
+          if (idx !== undefined) indices.push(idx);
+        }
+        next[word] = indices.sort((a, b) => a - b);
+      });
+      return next;
+    });
+
+    setEasterLastEvent({
+      type: 'reveal',
+      message: `👁️ <10s! ODSŁONIĘTO PODPOWIEDZI NA ${chosenWords.length} LOSOWYCH SŁOWACH!`
+    });
+    showFeedback(`👁️ <10s! ODSŁONIĘTO 30% LOSOWYCH SŁÓW!`, "freeze", 'HINT_REVEALED');
+  }, [showFeedback]);
+
+  // Easter Rotten Egg Stink Explosion: eliminates holder and either crowns last survivor or respawns 45s bomb
+  const triggerEasterEggExplosion = useCallback((victim: string) => {
+    if (easterExplosionPauseRef.current || matchEndingRef.current || awardProcessedRef.current) return;
+    easterExplosionPauseRef.current = true;
+    if (easterPassTimeoutRef.current) {
+      clearTimeout(easterPassTimeoutRef.current);
+      easterPassTimeoutRef.current = null;
+    }
+    easterPassPauseRef.current = false;
+    setEasterPassOverlay(prev => ({ ...prev, show: false }));
+
+    const cleanVictim = victim || easterAlivePlayersRef.current[0] || 'Gracz';
+    setEasterStinkExplosion({ show: true, victimName: cleanVictim });
+    playSound(AUDIO_PATHS.ROUND_FAILURE, 1);
+
+    const remaining = easterAlivePlayersRef.current.filter(
+      p => p.toLowerCase() !== cleanVictim.toLowerCase()
+    );
+    easterAlivePlayersRef.current = remaining;
+    setEasterAlivePlayers(remaining);
+
+    const nextElim = [
+      ...easterEliminatedPlayersRef.current,
+      { username: cleanVictim, round: teamRoundRef.current }
+    ];
+    easterEliminatedPlayersRef.current = nextElim;
+    setEasterEliminatedPlayers(nextElim);
+
+    setEasterLastEvent({
+      type: 'boom',
+      message: `🤢💥 JAJKO WYBUCHŁO! ${cleanVictim} ZAKISZONY I ODPADA!`
+    });
+    showFeedback(`💥 FUJ! ŚMIERDZĄCE JAJKO WYBUCHŁO NA ${cleanVictim}!`, "hazard");
+
+    if (easterExplosionTimeoutRef.current) {
+      clearTimeout(easterExplosionTimeoutRef.current);
+    }
+
+    easterExplosionTimeoutRef.current = setTimeout(() => {
+      setEasterStinkExplosion({ show: false, victimName: '' });
+      easterExplosionTimeoutRef.current = null;
+
+      if (gameStateRef.current !== 'playing' || gameModeRef.current !== 'easter') {
+        easterExplosionPauseRef.current = false;
+        return;
+      }
+
+      if (remaining.length <= 1) {
+        const survivor = remaining[0] || cleanVictim;
+        easterMatchWinnerRef.current = survivor;
+        setEasterMatchWinner(survivor);
+        easterEggHolderRef.current = null;
+        setEasterEggHolder(null);
+        matchEndingRef.current = true;
+        easterExplosionPauseRef.current = false;
+        confetti({
+          particleCount: 140,
+          spread: 85,
+          origin: { y: 0.55 },
+          colors: ['#FACC15', '#34D399', '#F472B6', '#A78BFA']
+        });
+        processRoundResults(true);
+      } else {
+        const nextHolder = remaining[Math.floor(Math.random() * remaining.length)];
+        easterEggHolderRef.current = nextHolder;
+        setEasterEggHolder(nextHolder);
+        easterEggTimeLeftRef.current = EASTER_EGG_MAX_TIME;
+        setEasterEggTimeLeft(EASTER_EGG_MAX_TIME);
+        easterLowTimeRevealDoneRef.current = false;
+        easterExplosionPauseRef.current = false;
+        setEasterLastEvent({
+          type: 'respawn',
+          message: `🥚💣 NOWE JAJKO (45s) TRAFIŁO DO: ${nextHolder}!`
+        });
+        showFeedback(`🥚 NOWA BOMBA (45s) TRAFIA DO: ${nextHolder}!`, "hazard");
+      }
+    }, 2800);
+  }, [playSound, processRoundResults, showFeedback]);
+
+  // Timer logic (Normal round clock vs Easter Round 2+ Ticking Egg Bomb)
   useEffect(() => {
     if (gameState !== 'playing' || isTimeFrozen) return;
     
     const timer = setInterval(() => {
+      if (gameModeRef.current === 'easter' && teamRoundRef.current >= 2) {
+        if (easterExplosionPauseRef.current || easterPassPauseRef.current || matchEndingRef.current || awardProcessedRef.current) return;
+        setEasterEggTimeLeft(prev => {
+          const nextVal = Math.max(0, prev - 1);
+          easterEggTimeLeftRef.current = nextVal;
+          if (nextVal > 0 && nextVal < EASTER_LOW_TIME_THRESHOLD && !easterLowTimeRevealDoneRef.current) {
+            revealEasterPanicHints();
+          }
+          if (nextVal <= 0) {
+            const holder = easterEggHolderRef.current || easterAlivePlayersRef.current[0] || 'Gracz';
+            triggerEasterEggExplosion(holder);
+          }
+          return nextVal;
+        });
+        return;
+      }
+
       setTimeLeft(prev => {
         if (prev <= 1) {
-          // If time is up, evaluate if the group reached the 70% letter threshold
+          // If time is up, evaluate level pass threshold:
+          // Hardcore requires discovering at least half (50%) of possible words; Solo requires 70% of letters
+          // Easter & Valentine rounds always advance cleanly via processRoundResults
+          if (gameModeRef.current === 'easter' || gameModeRef.current === 'valentine') {
+            processRoundResults(true);
+            return 0;
+          }
+          const isHardcoreMode = gameModeRef.current === 'hardcore';
+          const totalWordsCount = possibleAnswersRef.current.length;
+          const hardcoreTargetWords = Math.ceil(totalWordsCount * 0.5);
           const rate = totalLettersRef.current === 0 ? 0 : (foundLettersRef.current / totalLettersRef.current) * 100;
-          const isRoundSuccess = rate >= 70;
+          const isRoundSuccess = isHardcoreMode
+            ? (totalWordsCount > 0 && foundWordsRef.current.length >= hardcoreTargetWords)
+            : rate >= 70;
           processRoundResults(isRoundSuccess);
           return 0;
         }
@@ -1544,7 +2407,7 @@ export default function App() {
     }, 1000);
     
     return () => clearInterval(timer);
-  }, [gameState, isTimeFrozen, processRoundResults]);
+  }, [gameState, isTimeFrozen, processRoundResults, revealEasterPanicHints, triggerEasterEggExplosion]);
 
   // Countdown logic
   useEffect(() => {
@@ -1586,9 +2449,11 @@ export default function App() {
         isHidden: false
       }));
       
-      // Add hidden letter logic (disabled in Holiday mode)
-      if (gameModeRef.current !== 'holiday' && levelIndex + 1 >= 16) {
-        const hiddenCount = levelIndex + 1 >= 30 ? 2 : 1;
+      const isHardcore = gameModeRef.current === 'hardcore';
+      const isCleanSeasonal = gameModeRef.current === 'holiday' || gameModeRef.current === 'easter' || gameModeRef.current === 'valentine';
+      // Add hidden letter logic (disabled in Holiday, Easter & Valentine mode; Hardcore starts at lvl 10, Classic/Teams at lvl 16)
+      if (!isCleanSeasonal && (isHardcore ? levelIndex + 1 >= 10 : levelIndex + 1 >= 16)) {
+        const hiddenCount = isHardcore ? 1 : (levelIndex + 1 >= 30 ? 2 : 1);
         const availableIndices = Array.from({ length: letters.length }, (_, i) => i);
         
         for (let i = 0; i < hiddenCount; i++) {
@@ -1599,9 +2464,9 @@ export default function App() {
         }
       }
       
-      // Add decoy letter from level 10 onwards (disabled in Holiday mode)
-      if (gameModeRef.current !== 'holiday' && levelIndex + 1 >= 10) {
-        const decoyCount = levelIndex + 1 >= 45 ? 2 : 1;
+      // Add decoy letter (disabled in Holiday & Easter mode; Hardcore starts at lvl 20, Classic/Teams at lvl 10)
+      if (!isCleanSeasonal && (isHardcore ? levelIndex + 1 >= 20 : levelIndex + 1 >= 10)) {
+        const decoyCount = isHardcore ? 1 : (levelIndex + 1 >= 45 ? 2 : 1);
         const alphabet = "AĄBCĆDEĘFGHIJKLŁMNŃOÓPRSŚTUWYZŹŻ";
         for (let i = 0; i < decoyCount; i++) {
           const randomChar = alphabet[Math.floor(Math.random() * alphabet.length)];
@@ -1611,9 +2476,9 @@ export default function App() {
       }
       lettersPoolRef.current = letters;
 
-      // Assign Special Words (NO classic/team bonuses or penalties in Holiday mode)
+      // Assign Special Words (NO bonuses or penalties in Holiday, Easter, or Hardcore mode)
       const newSpecialWords: Record<string, SpecialWordType> = {};
-      if (gameModeRef.current === 'holiday') {
+      if (isCleanSeasonal || gameModeRef.current === 'hardcore') {
         setSpecialWords({});
         specialWordsRef.current = {};
         setIsTimeFrozen(false);
@@ -1626,7 +2491,6 @@ export default function App() {
       // Level 4-14: 2 positive
       // Level 15+: 2 positive, 1 hazard, 1 mystery
       const positiveTypes: SpecialWordType[] = ['FREEZE', 'TIME', 'SCANNER', 'GOLD', 'FREEZE', 'TIME', 'SCANNER', 'GOLD', 'FREEZE', 'TIME', 'SCANNER', 'GOLD'];
-      if (levelIndex + 1 >= 1) positiveTypes.push('SHIELD');
       
       const hazardTypes: SpecialWordType[] = ['DARKNESS', 'TRAP', 'DARKNESS', 'TRAP'];
       if (levelIndex + 1 >= 25) {
@@ -1649,7 +2513,6 @@ export default function App() {
       const hazCount = levelIndex + 1 >= 15 ? 1 : 0;
       const mysteryCount = levelIndex + 1 >= 15 ? 1 : 0;
       const leaderBlockCount = 0;
-      const shieldCount = 0;
       
       // Shuffle all but master word
       const shuffledAnswers = currentLevel.answers
@@ -1670,10 +2533,6 @@ export default function App() {
 
       shuffledAnswers.slice(posCount + hazCount + mysteryCount, posCount + hazCount + mysteryCount + leaderBlockCount).forEach((word) => {
         newSpecialWords[word.toUpperCase()] = 'LEADER_BLOCK';
-      });
-
-      shuffledAnswers.slice(posCount + hazCount + mysteryCount + leaderBlockCount, posCount + hazCount + mysteryCount + leaderBlockCount + shieldCount).forEach((word) => {
-        newSpecialWords[word.toUpperCase()] = 'SHIELD';
       });
 
       setSpecialWords(newSpecialWords);
@@ -1698,7 +2557,7 @@ export default function App() {
       : possibleAnswers.length;
     if (foundWords.length >= solvableTotal && possibleAnswers.length > 0 && gameState === 'playing') {
       // Immediate guard check to prevent multiple timeouts being scheduled
-      if (awardProcessedRef.current || matchEndingRef.current) return;
+      if (awardProcessedRef.current || matchEndingRef.current || easterExplosionPauseRef.current) return;
       
       triggerConfetti(true);
       showFeedback("POZIOM WYCZYSZCZONY!", "success");
@@ -1711,9 +2570,9 @@ export default function App() {
     }
   }, [foundWords, possibleAnswers, gameState, gameMode, holidaySnowFrozenWords, processRoundResults]);
 
-  // Hint Logic: Reveal a letter if no correct guess for 30 seconds
+  // Hint Logic: Reveal a letter if no correct guess for 30 seconds (disabled in Hardcore mode)
   useEffect(() => {
-    if (gameState !== 'playing') return;
+    if (gameState !== 'playing' || gameMode === 'hardcore') return;
     
     const hintInterval = setInterval(() => {
       const timeSinceLastAction = (Date.now() - lastActionTime) / 1000;
@@ -1758,7 +2617,9 @@ export default function App() {
     // Determine the jump based on completion rate of the level we just finished
     const roundTotalLetters = possibleAnswers.reduce((acc, word) => acc + word.length, 0);
     const roundFoundLetters = foundWords.reduce((acc, fw) => acc + fw.word.length, 0);
-    const rate = roundTotalLetters === 0 ? 0 : (roundFoundLetters / roundTotalLetters) * 100;
+    const letterRate = roundTotalLetters === 0 ? 0 : (roundFoundLetters / roundTotalLetters) * 100;
+    const wordRate = possibleAnswers.length === 0 ? 0 : (foundWords.length / possibleAnswers.length) * 100;
+    const rate = gameMode === 'hardcore' ? wordRate : letterRate;
     
     let jump = 1;
     if (rate >= 100) jump = 3;
@@ -1884,6 +2745,8 @@ export default function App() {
     setActiveSnowflakes([]);
     activeSnowflakesRef.current = [];
     nextSnowflakeSpawnAtRef.current = 0;
+    setHolidayFrozenRopes({ children: 0, grinch: 0 });
+    holidayFrozenRopesRef.current = { children: 0, grinch: 0 };
     setHolidaySnowFrozenWords([]);
     holidaySnowFrozenWordsRef.current = [];
     setHolidaySnowNotice(null);
@@ -1902,11 +2765,182 @@ export default function App() {
     setGameState('countdown');
   }, [currentLevel.masterWord, levelIndex, levelSequence.length, generateLevelSequence, randomizeHolidayAvatars]);
 
+  const confirmEasterTargetPick = useCallback((targetNumber1Based: number) => {
+    if (easterTargetIntroPauseRef.current) return;
+    const alive = easterAlivePlayersRef.current;
+    if (targetNumber1Based < 1 || targetNumber1Based > alive.length) {
+      showFeedback(`WYBIERZ NUMER OD 1 DO ${alive.length}!`, "error");
+      return;
+    }
+    const chosen = alive[targetNumber1Based - 1];
+    const finder = easterEggFinderRef.current || 'Host';
+    easterEggHolderRef.current = chosen;
+    setEasterEggHolder(chosen);
+    easterEggTimeLeftRef.current = EASTER_EGG_MAX_TIME;
+    setEasterEggTimeLeft(EASTER_EGG_MAX_TIME);
+    easterLowTimeRevealDoneRef.current = false;
+    easterExplosionPauseRef.current = false;
+    easterPassPauseRef.current = false;
+    if (easterPassTimeoutRef.current) {
+      clearTimeout(easterPassTimeoutRef.current);
+      easterPassTimeoutRef.current = null;
+    }
+    setEasterPassOverlay(prev => ({ ...prev, show: false }));
+    setEasterLastEvent({
+      type: 'pass',
+      message: `🎯 ${finder} WSKAZAŁ #${targetNumber1Based} ${chosen} — JAJKO ODPALI SIĘ PO ODLICZANIU!`
+    });
+    showFeedback(`🥚💣 JAJKO MA: ${chosen}! PRZYGOTUJ SIĘ, BO ZARAZ WYBUCHNIESZ (${EASTER_EGG_MAX_TIME}s)!`, "hazard");
+    playSound(AUDIO_PATHS.BONUS_SCANNER, 0.95);
+
+    if (easterTargetIntroTimeoutRef.current) {
+      clearTimeout(easterTargetIntroTimeoutRef.current);
+    }
+    easterTargetIntroPauseRef.current = true;
+    setEasterTargetIntro({
+      show: true,
+      targetName: chosen,
+      targetNumber: targetNumber1Based,
+      pickedBy: finder,
+      bombSeconds: EASTER_EGG_MAX_TIME
+    });
+
+    easterTargetIntroTimeoutRef.current = setTimeout(() => {
+      easterTargetIntroTimeoutRef.current = null;
+      easterTargetIntroPauseRef.current = false;
+      setEasterTargetIntro(prev => ({ ...prev, show: false }));
+      if (gameStateRef.current === 'easterTargetPick' && gameModeRef.current === 'easter') {
+        setCountdownValue(5);
+        setGameState('countdown');
+      }
+    }, 2700);
+  }, [playSound, showFeedback]);
+
+  const nextEasterRound = useCallback(() => {
+    const lastWord = currentLevel.masterWord;
+    setPlayedMasterWords(prev => [...prev, lastWord]);
+
+    const nextIdx = levelIndex + 1 >= levelSequence.length ? 0 : levelIndex + 1;
+    if (nextIdx === 0) {
+      setLevelSequence(generateLevelSequence());
+    }
+    setLevelIndex(nextIdx);
+    const nextRoundNum = teamRoundRef.current + 1;
+    teamRoundRef.current = nextRoundNum;
+    setTeamRound(nextRoundNum);
+
+    processedWordsInRoundRef.current.clear();
+    awardProcessedRef.current = false;
+    setShowRoundWords(false);
+    setFoundWords([]);
+    lettersPoolRef.current = [];
+    setHints({});
+    setFrozenWords({});
+    setActiveParasites({});
+    setActiveAdrenaline(null);
+    setBlockedPlayer(null);
+    setLastActionTime(Date.now());
+    setTimeLeft(INITIAL_TIME);
+    matchEndingRef.current = false;
+    easterExplosionPauseRef.current = false;
+    easterPassPauseRef.current = false;
+    if (easterPassTimeoutRef.current) {
+      clearTimeout(easterPassTimeoutRef.current);
+      easterPassTimeoutRef.current = null;
+    }
+    setEasterPassOverlay(prev => ({ ...prev, show: false }));
+    easterLowTimeRevealDoneRef.current = false;
+
+    // Before Round 2 (or if no active holder yet), show Target Pick screen so the Egg Finder can run !cel <num>
+    if (nextRoundNum === 2 || !easterEggHolderRef.current) {
+      if (!easterEggFinderRef.current && easterAlivePlayersRef.current.length > 0) {
+        const alivePlayers = easterAlivePlayersRef.current;
+        const fallback = alivePlayers[Math.floor(Math.random() * alivePlayers.length)];
+        easterEggFinderRef.current = fallback;
+        setEasterEggFinder(fallback);
+        const fallbackOrigin = {
+          reason: 'zero_draw' as const,
+          recipient: fallback
+        };
+        easterEggOriginRef.current = fallbackOrigin;
+        setEasterEggOrigin(fallbackOrigin);
+      }
+      setGameState('easterTargetPick');
+      return;
+    }
+
+    // Round 3+: carry over current egg holder and remaining bomb seconds cleanly
+    setCountdownValue(5);
+    setGameState('countdown');
+  }, [currentLevel.masterWord, levelIndex, levelSequence.length, generateLevelSequence]);
+
+  const nextValentineRound = useCallback(() => {
+    const lastWord = currentLevel.masterWord;
+    setPlayedMasterWords(prev => [...prev, lastWord]);
+
+    const nextIdx = levelIndex + 1 >= levelSequence.length ? 0 : levelIndex + 1;
+    if (nextIdx === 0) {
+      setLevelSequence(generateLevelSequence());
+    }
+    setLevelIndex(nextIdx);
+    const nextRoundNum = teamRoundRef.current + 1;
+    teamRoundRef.current = nextRoundNum;
+    setTeamRound(nextRoundNum);
+
+    processedWordsInRoundRef.current.clear();
+    awardProcessedRef.current = false;
+    setShowRoundWords(false);
+    setFoundWords([]);
+    lettersPoolRef.current = [];
+    setHints({});
+    setFrozenWords({});
+    setActiveParasites({});
+    setActiveAdrenaline(null);
+    setBlockedPlayer(null);
+    setLastActionTime(Date.now());
+    setTimeLeft(INITIAL_TIME);
+    matchEndingRef.current = false;
+    valentineWinnerRef.current = null;
+    setValentineWinner(null);
+
+    valentinePairRoundAnsweredRef.current = {};
+    const pulseSnap: Record<string, number> = {};
+    valentinePairsRef.current.forEach(p => {
+      if (p.alive) pulseSnap[p.id] = p.pulse;
+    });
+    valentineRoundStartPulseRef.current = pulseSnap;
+
+    const resetPairs = valentinePairsRef.current.map(p => ({
+      ...p,
+      lastRoundPulseDelta: undefined,
+      lastRoundWords: undefined,
+      lastRoundMissedPenalty: undefined,
+      lastRoundBrokeUp: undefined,
+      lastRoundResponder: undefined
+    }));
+    valentinePairsRef.current = resetPairs;
+    setValentinePairs(resetPairs);
+    valentineAmorWordsRef.current = [];
+    setValentineAmorWords([]);
+    setValentineLastEvent(null);
+
+    setGameState('valentineTurnIntro');
+  }, [currentLevel.masterWord, levelIndex, levelSequence.length, generateLevelSequence]);
+
   const triggerConfetti = (isLevelFinish = false) => {
     const holidayColors = ['#DC2626', '#16A34A', '#FFFFFF', '#FACC15'];
+    const easterColors = ['#FACC15', '#34D399', '#F472B6', '#A78BFA'];
+    const valentineColors = ['#E11D48', '#FB7185', '#FDA4AF', '#FDE68A'];
+    const themeColors = isHolidayActiveRef.current
+      ? holidayColors
+      : isEasterActiveRef.current
+        ? easterColors
+        : isValentineActiveRef.current
+          ? valentineColors
+          : ['#E63946', '#ffffff', '#1A1A1F'];
     if (isLevelFinish) {
       const end = Date.now() + 3000;
-      const colors = isHolidayActiveRef.current ? holidayColors : ['#E63946', '#ffffff', '#1A1A1F'];
+      const colors = themeColors;
 
       (function frame() {
         confetti({
@@ -1933,7 +2967,13 @@ export default function App() {
         particleCount: 100,
         spread: 70,
         origin: { y: 0.6 },
-        colors: isHolidayActiveRef.current ? holidayColors : ['#E63946', '#ffffff']
+        colors: isHolidayActiveRef.current
+          ? holidayColors
+          : isEasterActiveRef.current
+            ? easterColors
+            : isValentineActiveRef.current
+              ? valentineColors
+              : ['#E63946', '#ffffff']
       });
     }
   };
@@ -1944,26 +2984,67 @@ export default function App() {
     const rawTrimmed = message.trim();
     const lowerCmd = rawTrimmed.toLowerCase();
 
-    // Team & Holiday Lobby Commands (!join / !dolacz / !leave)
-    if (lowerCmd === '!join' || lowerCmd === '!dolacz' || lowerCmd === '!dołącz') {
-      if (gameStateRef.current === 'lobby' && (gameModeRef.current === 'teams' || gameModeRef.current === 'holiday')) {
+    // Team, Holiday, Easter & Valentine Lobby Commands (Valentine strictly uses only !join and !leave)
+    const isJoinCmd = lowerCmd === '!join' || (gameModeRef.current !== 'valentine' && (lowerCmd === '!dolacz' || lowerCmd === '!dołącz'));
+    const isLeaveCmd = lowerCmd === '!leave' || (gameModeRef.current !== 'valentine' && (lowerCmd === '!opusc' || lowerCmd === '!opuść'));
+
+    if (isJoinCmd) {
+      if (gameStateRef.current === 'lobby' && (gameModeRef.current === 'teams' || gameModeRef.current === 'holiday' || gameModeRef.current === 'easter' || gameModeRef.current === 'valentine')) {
         setTeamLobbyPlayers(prev => {
           if (prev.some(p => p.toLowerCase() === userKey)) return prev;
           return [...prev, rawUser];
         });
-        showFeedback(`${rawUser} DOŁĄCZYŁ DO POCZEKALNI! ⚔️`, "success");
+        if (gameModeRef.current === 'valentine') {
+          setValentineLastEvent(null);
+        }
+        showFeedback(
+          gameModeRef.current === 'easter'
+            ? `${rawUser} DOŁĄCZYŁ DO JAJKA NIESPODZIANKI! 🥚`
+            : gameModeRef.current === 'valentine'
+              ? `${rawUser} DOŁĄCZYŁ DO WALENTYNKOWYCH DUETÓW! 💘`
+              : `${rawUser} DOŁĄCZYŁ DO POCZEKALNI! ⚔️`,
+          "success"
+        );
         return;
       }
     }
 
-    if (lowerCmd === '!leave' || lowerCmd === '!opusc' || lowerCmd === '!opuść') {
-      if (gameStateRef.current === 'lobby' && (gameModeRef.current === 'teams' || gameModeRef.current === 'holiday')) {
+    if (isLeaveCmd) {
+      if (gameStateRef.current === 'lobby' && (gameModeRef.current === 'teams' || gameModeRef.current === 'holiday' || gameModeRef.current === 'easter' || gameModeRef.current === 'valentine')) {
         setTeamLobbyPlayers(prev => prev.filter(p => p.toLowerCase() !== userKey));
         setBlueTeam(prev => prev.filter(p => p.toLowerCase() !== userKey));
         setRedTeam(prev => prev.filter(p => p.toLowerCase() !== userKey));
+        if (gameModeRef.current === 'valentine') {
+          setValentineLobbyPairs(prev => prev.filter(p => p.player1.toLowerCase() !== userKey && p.player2.toLowerCase() !== userKey));
+          setValentineLobbyBachelor(prev => (prev && prev.toLowerCase() === userKey ? null : prev));
+          setValentineSelectedPlayer(prev => (prev && prev.toLowerCase() === userKey ? null : prev));
+        }
         showFeedback(`${rawUser} opuścił poczekalnię`, "hazard");
         return;
       }
+    }
+
+    // Easter Target Pick command: !cel <numer> (or !target <numer>)
+    if (gameStateRef.current === 'easterTargetPick' && gameModeRef.current === 'easter') {
+      setMessages((prev) => [...prev, {
+        id: customTags.id || Math.random().toString(),
+        username: rawUser,
+        message: message,
+        color: customTags.color || "#FACC15",
+        isCorrect: false
+      }].slice(-50));
+
+      const celMatch = rawTrimmed.match(/^!(?:cel|target)\s+#?(\d+)$/i);
+      if (celMatch) {
+        const finder = easterEggFinderRef.current;
+        if (finder && userKey !== finder.toLowerCase()) {
+          showFeedback(`🎯 TYLKO ${finder} WYBIERA CEL KOMENDĄ !cel <numer>!`, "hazard");
+          return;
+        }
+        const pickedNum = parseInt(celMatch[1], 10);
+        confirmEasterTargetPick(pickedNum);
+      }
+      return;
     }
 
     // Clean up message: remove leading ! or / and trim for guessing
@@ -2010,17 +3091,145 @@ export default function App() {
       return;
     }
 
+    // In Easter Mode ("Jajko Niespodzianka"), only living !join participants can guess/solve words
+    const isEasterParticipant =
+      gameModeRef.current === 'easter' &&
+      easterAlivePlayersRef.current.some(p => p.toLowerCase() === userKey);
+    if (gameModeRef.current === 'easter' && gameStateRef.current === 'playing' && !isEasterParticipant) {
+      const newMessage: ChatLog = {
+        id: customTags.id || Math.random().toString(),
+        username: rawUser,
+        message: message,
+        color: color,
+        isCorrect: false,
+        team: 'spectator',
+      };
+      setMessages((prev) => [...prev, newMessage].slice(-50));
+      return;
+    }
+
+    // Valentine Mode: !arrow command (exclusively for Amor when >= 1 arrow is charged)
+    if (lowerCmd === '!arrow' && gameModeRef.current === 'valentine' && gameStateRef.current === 'playing') {
+      const cmdUserAmor = valentineAmorRef.current && valentineAmorRef.current.username.toLowerCase() === userKey;
+      const cmdChatTeam: ChatLog['team'] = cmdUserAmor
+        ? 'valentine_amor'
+        : valentineBachelorsRef.current.some(b => b.username.toLowerCase() === userKey)
+          ? 'valentine_bachelor'
+          : valentinePairsRef.current.some(p => p.alive && (p.player1.toLowerCase() === userKey || p.player2.toLowerCase() === userKey))
+            ? 'valentine_pair'
+            : 'spectator';
+
+      setMessages((prev) => [...prev, {
+        id: customTags.id || Math.random().toString(),
+        username: rawUser,
+        message: message,
+        color: customTags.color || (cmdUserAmor ? "#FDA4AF" : "#9146FF"),
+        isCorrect: false,
+        team: cmdChatTeam,
+      }].slice(-50));
+
+      const isRoundLocked = awardProcessedRef.current || matchEndingRef.current || valentineWinnerRef.current !== null;
+      if (isRoundLocked) return;
+
+      const curAmor = valentineAmorRef.current;
+      if (!curAmor) {
+        showFeedback("💘 W TYM MECZU NIE MA AMORA (PARZYSTA LICZBA GRACZY)!", "hazard");
+        return;
+      }
+      if (curAmor.username.toLowerCase() !== userKey) {
+        showFeedback(`💘 TYLKO AMOR (${curAmor.username}) MOŻE UŻYĆ !arrow!`, "hazard");
+        return;
+      }
+      if (curAmor.arrows < 1) {
+        showFeedback(`💘 AMOR NIE MA GOTOWEJ STRZAŁY (${curAmor.chargeWords}/2 SŁÓW)!`, "hazard");
+        return;
+      }
+
+      const eligibleWords = possibleAnswersRef.current.filter(
+        w => !processedWordsInRoundRef.current.has(w) && !valentineAmorWordsRef.current.includes(w)
+      );
+      if (eligibleWords.length === 0) {
+        showFeedback("💘 BRAK WOLNYCH NIEODKRYTYCH SŁÓW DLA STRZAŁY AMORA!", "hazard");
+        return;
+      }
+
+      const pickedWord = eligibleWords[Math.floor(Math.random() * eligibleWords.length)];
+      const nextAmorWords = [...valentineAmorWordsRef.current, pickedWord];
+      valentineAmorWordsRef.current = nextAmorWords;
+      setValentineAmorWords(nextAmorWords);
+
+      const nextAmor: ValentineAmor = {
+        ...curAmor,
+        arrows: Math.max(0, curAmor.arrows - 1)
+      };
+      valentineAmorRef.current = nextAmor;
+      setValentineAmor(nextAmor);
+      triggerValentineArrowStrike();
+
+      showFeedback(
+        `💘🏹 AMOR ${rawUser} WYSTRZELIŁ STRZAŁĘ! POLE AMORA (+5% PULSU) — TYLKO DLA PAR!`,
+        "success",
+        'BONUS_MYSTERY'
+      );
+      return;
+    }
+
+    // In Valentine Mode ("Walentynkowe Duety"), only paired active partners (alternating per round), Amor and divorced Kawalerowie can guess
+    if (gameModeRef.current === 'valentine' && gameStateRef.current === 'playing') {
+      const userAlivePair = valentinePairsRef.current.find(
+        p => p.alive && (p.player1.toLowerCase() === userKey || p.player2.toLowerCase() === userKey)
+      );
+      const isUserAmor = Boolean(
+        valentineAmorRef.current && valentineAmorRef.current.username.toLowerCase() === userKey
+      );
+      const userBachelor = valentineBachelorsRef.current.find(
+        b => b.username.toLowerCase() === userKey
+      );
+
+      if (!userAlivePair && !isUserAmor && !userBachelor) {
+        setMessages((prev) => [...prev, {
+          id: customTags.id || Math.random().toString(),
+          username: rawUser,
+          message: message,
+          color: color,
+          isCorrect: false,
+          team: 'spectator',
+        }].slice(-50));
+        return;
+      }
+
+      if (userAlivePair) {
+        const activePartner = teamRoundRef.current % 2 === 1 ? userAlivePair.player1 : userAlivePair.player2;
+        if (activePartner.toLowerCase() !== userKey) {
+          setMessages((prev) => [...prev, {
+            id: customTags.id || Math.random().toString(),
+            username: rawUser,
+            message: message,
+            color: color,
+            isCorrect: false,
+            team: 'valentine_pair',
+          }].slice(-50));
+          if (guess.length >= 3) {
+            showFeedback(`💘 ${rawUser}: W RUNDZIE ${teamRoundRef.current} ODPOWIADA ${activePartner}!`, "hazard");
+          }
+          return;
+        }
+      }
+    }
+
     // Check if game or round is already locked / match won
-    const isGameplayLocked = awardProcessedRef.current || matchEndingRef.current ||
+    const isGameplayLocked = awardProcessedRef.current || matchEndingRef.current || easterExplosionPauseRef.current ||
       (gameModeRef.current === 'teams' && teamMatchWinnerRef.current !== null) ||
-      (gameModeRef.current === 'holiday' && holidayWinnerRef.current !== null);
+      (gameModeRef.current === 'holiday' && holidayWinnerRef.current !== null) ||
+      (gameModeRef.current === 'easter' && easterMatchWinnerRef.current !== null) ||
+      (gameModeRef.current === 'valentine' && valentineWinnerRef.current !== null);
 
     // Holiday 10-second Present Exclusivity & Whole-Round Snowball Freeze BEFORE marking message as correct
     const userHolidayTeam: 'children' | 'grinch' | null = gameModeRef.current === 'holiday'
       ? (userTeam === 'blue' ? 'children' : userTeam === 'red' ? 'grinch' : null)
       : null;
 
-    // Handle !snow Command in Holiday Mode (previous round's MVP freezes the longest word for the whole round)
+    // Handle !snow Command in Holiday Mode (previous round's MVP freezes opposing team's rope for 10s + longest word if still unguessed)
     if (lowerCmd === '!snow' && gameModeRef.current === 'holiday' && gameStateRef.current === 'playing') {
       const chatTeamCmd: ChatLog['team'] = userTeam === 'blue' ? 'children' : userTeam === 'red' ? 'grinch' : 'spectator';
       setMessages((prev) => [...prev, {
@@ -2035,6 +3244,8 @@ export default function App() {
       if (isGameplayLocked || !userHolidayTeam) return;
 
       const teamLabel = userHolidayTeam === 'children' ? 'DZIECI' : 'GRINCH';
+      const targetHolidayTeam: 'children' | 'grinch' = userHolidayTeam === 'children' ? 'grinch' : 'children';
+      const targetLabel = targetHolidayTeam === 'children' ? 'DZIECI' : 'GRINCHA';
       const teamMvp = holidayRoundMvpsRef.current[userHolidayTeam];
 
       if (!teamMvp) {
@@ -2066,32 +3277,28 @@ export default function App() {
         return;
       }
 
-      const longestWord = possibleAnswersRef.current.includes(currentLevelRef.current.masterWord)
-        ? currentLevelRef.current.masterWord
-        : possibleAnswersRef.current[0];
-
-      if (!longestWord) return;
-
-      if (processedWordsInRoundRef.current.has(longestWord)) {
+      const now = Date.now();
+      if (now < holidayFrozenRopesRef.current[targetHolidayTeam]) {
         showHolidaySnowNotice(
-          `⚠️ NIE MOŻNA ZAMROZIĆ — NAJDŁUŻSZE SŁOWO ("${longestWord}") ZOSTAŁO JUŻ ODGADNIĘTE!`,
+          `🧊 LINA ${targetLabel} JEST JUŻ ZAMROŻONA — ŚNIEŻKA ZOSTAJE!`,
           'warning',
-          6000
-        );
-        showFeedback(`⚠️ SŁOWO "${longestWord}" JUŻ ODGADNIĘTE — ŚNIEŻKA ZOSTAJE!`, "hazard");
-        return;
-      }
-
-      if (holidaySnowFrozenWordsRef.current.includes(longestWord)) {
-        showHolidaySnowNotice(
-          `❄️ NAJDŁUŻSZE SŁOWO JEST JUŻ ZAMROŻONE NA CAŁĄ RUNDĘ!`,
-          'freeze',
           4500
         );
         return;
       }
 
-      // Consume 1 snowball and freeze the longest word for both teams for the entire round
+      const longestWord = possibleAnswersRef.current.includes(currentLevelRef.current.masterWord)
+        ? currentLevelRef.current.masterWord
+        : possibleAnswersRef.current[0];
+
+      const isLongestAlreadyGuessed = Boolean(longestWord && processedWordsInRoundRef.current.has(longestWord));
+      const canFreezeLongest = Boolean(
+        longestWord &&
+        !isLongestAlreadyGuessed &&
+        !holidaySnowFrozenWordsRef.current.includes(longestWord)
+      );
+
+      // Consume 1 snowball and freeze the opposing team's rope for 10 seconds
       const nextSnowballs = {
         ...holidaySnowballsRef.current,
         [userHolidayTeam]: holidaySnowballsRef.current[userHolidayTeam] - 1
@@ -2099,27 +3306,48 @@ export default function App() {
       holidaySnowballsRef.current = nextSnowballs;
       setHolidaySnowballs(nextSnowballs);
 
-      const nextFrozen = [...holidaySnowFrozenWordsRef.current, longestWord];
-      holidaySnowFrozenWordsRef.current = nextFrozen;
-      setHolidaySnowFrozenWords(nextFrozen);
+      const nextFrozenRopes = {
+        ...holidayFrozenRopesRef.current,
+        [targetHolidayTeam]: now + HOLIDAY_ROPE_FREEZE_MS
+      };
+      holidayFrozenRopesRef.current = nextFrozenRopes;
+      setHolidayFrozenRopes(nextFrozenRopes);
+      setHolidayNow(now);
 
-      // Remove any active snowflake on the frozen word
-      if (activeSnowflakesRef.current.some(sf => sf.word === longestWord)) {
-        const remainingSf = activeSnowflakesRef.current.filter(sf => sf.word !== longestWord);
-        activeSnowflakesRef.current = remainingSf;
-        setActiveSnowflakes(remainingSf);
-        if (remainingSf.length === 0) {
-          nextSnowflakeSpawnAtRef.current = Date.now() + 2500 + Math.random() * 5000;
+      if (canFreezeLongest && longestWord) {
+        const nextFrozenWords = [...holidaySnowFrozenWordsRef.current, longestWord];
+        holidaySnowFrozenWordsRef.current = nextFrozenWords;
+        setHolidaySnowFrozenWords(nextFrozenWords);
+
+        // Remove any active snowflake on the frozen word
+        if (activeSnowflakesRef.current.some(sf => sf.word === longestWord)) {
+          const remainingSf = activeSnowflakesRef.current.filter(sf => sf.word !== longestWord);
+          activeSnowflakesRef.current = remainingSf;
+          setActiveSnowflakes(remainingSf);
+          if (remainingSf.length === 0) {
+            nextSnowflakeSpawnAtRef.current = now + 2500 + Math.random() * 5000;
+          }
         }
       }
 
       triggerSnowGust(3500);
-      showHolidaySnowNotice(
-        `❄️ [${teamLabel}] MVP ${rawUser} RZUCIŁ ŚNIEŻKĄ! NAJDŁUŻSZE SŁOWO (${longestWord.length} LIT.) ZAMROŻONE NA CAŁĄ RUNDĘ!`,
-        'freeze',
-        6000
-      );
-      showFeedback(`❄️ ${rawUser} ZAMROZIŁ NAJDŁUŻSZE SŁOWO NA CAŁĄ RUNDĘ!`, "freeze", 'BONUS_FREEZE');
+      if (canFreezeLongest && longestWord) {
+        showHolidaySnowNotice(
+          `❄️ [${teamLabel}] MVP ${rawUser} RZUCIŁ ŚNIEŻKĄ! LINA ${targetLabel} ZAMROŻONA (10s) + NAJDŁUŻSZE SŁOWO (${longestWord.length} LIT.) ZAMROŻONE NA RUNDĘ!`,
+          'freeze',
+          6500
+        );
+        showFeedback(`🧊 LINA ${targetLabel} (10s) + NAJDŁUŻSZE SŁOWO ZAMROŻONE!`, "freeze", 'BONUS_FREEZE');
+      } else {
+        showHolidaySnowNotice(
+          isLongestAlreadyGuessed
+            ? `❄️ [${teamLabel}] MVP ${rawUser} RZUCIŁ ŚNIEŻKĄ! (NAJDŁUŻSZE JUŻ ODGADNIĘTE) — LINA ${targetLabel} ZAMROŻONA NA 10 SEKUND!`
+            : `❄️ [${teamLabel}] MVP ${rawUser} RZUCIŁ ŚNIEŻKĄ! LINA ${targetLabel} ZAMROŻONA NA 10 SEKUND!`,
+          'freeze',
+          6000
+        );
+        showFeedback(`🧊 LINA ${targetLabel} ZAMROŻONA NA 10s!`, "freeze", 'BONUS_FREEZE');
+      }
       return;
     }
 
@@ -2141,9 +3369,22 @@ export default function App() {
       guess.length >= 3 &&
       holidaySnowFrozenWordsRef.current.includes(guess);
 
+    const userInAlivePairForValentine =
+      gameModeRef.current === 'valentine' &&
+      valentinePairsRef.current.some(
+        p => p.alive && (p.player1.toLowerCase() === userKey || p.player2.toLowerCase() === userKey)
+      );
+    const blockedByAmorField =
+      gameModeRef.current === 'valentine' &&
+      gameStateRef.current === 'playing' &&
+      !isGameplayLocked &&
+      guess.length >= 3 &&
+      valentineAmorWordsRef.current.includes(guess) &&
+      !userInAlivePairForValentine;
+
     // Check if correct before adding to log
     let isCorrectMessage = false;
-    if (gameStateRef.current === 'playing' && !isGameplayLocked && !blockedByPresentOwner && !blockedByHolidaySnow && guess.length >= 3) {
+    if (gameStateRef.current === 'playing' && !isGameplayLocked && !blockedByPresentOwner && !blockedByHolidaySnow && !blockedByAmorField && guess.length >= 3) {
       if (!processedWordsInRoundRef.current.has(guess) && possibleAnswersRef.current.includes(guess)) {
         isCorrectMessage = true;
       }
@@ -2153,7 +3394,15 @@ export default function App() {
       ? (userTeam === 'blue' ? 'children' : userTeam === 'red' ? 'grinch' : 'spectator')
       : gameModeRef.current === 'teams'
         ? userTeam
-        : undefined;
+        : gameModeRef.current === 'valentine'
+          ? (valentineAmorRef.current && valentineAmorRef.current.username.toLowerCase() === userKey
+              ? 'valentine_amor'
+              : valentineBachelorsRef.current.some(b => b.username.toLowerCase() === userKey)
+                ? 'valentine_bachelor'
+                : userInAlivePairForValentine
+                  ? 'valentine_pair'
+                  : 'spectator')
+          : undefined;
 
     // Add to chat log
     const newMessage: ChatLog = {
@@ -2169,6 +3418,11 @@ export default function App() {
     if (gameStateRef.current === 'playing') {
       if (isGameplayLocked) return;
       if (guess.length < 3) return;
+
+      if (blockedByAmorField) {
+        showFeedback(`🏹 ${rawUser}: TO POLE AMORA — TYLKO OSOBY W ZWIĄZKU MOGĄ JE ODGADNĄĆ!`, "hazard", 'HAZARD_STUN');
+        return;
+      }
 
       if (blockedByHolidaySnow) {
         showHolidaySnowNotice(`❄️ ${rawUser}: TO SŁOWO JEST ZAMROŻONE ŚNIEŻKĄ NA CAŁĄ RUNDĘ!`, 'freeze', 3500);
@@ -2202,11 +3456,12 @@ export default function App() {
         
         const isMaster = guess === currentLevelRef.current.masterWord;
         const isHolidayCoal = gameModeRef.current === 'holiday' && holidayCoalWordRef.current === guess;
-        let specialType: SpecialWordType = gameModeRef.current === 'holiday' ? null : specialWordsRef.current[guess];
+        const noSpecials = gameModeRef.current === 'holiday' || gameModeRef.current === 'hardcore' || gameModeRef.current === 'easter' || gameModeRef.current === 'valentine';
+        let specialType: SpecialWordType = noSpecials ? null : specialWordsRef.current[guess];
         
-        // Mystery Resolution (disabled in Holiday mode)
+        // Mystery Resolution (disabled in Holiday & Hardcore mode)
         let mysteryResolvedType: SpecialWordType = null;
-        if (gameModeRef.current !== 'holiday' && specialType === 'MYSTERY') {
+        if (!noSpecials && specialType === 'MYSTERY') {
           const allTypes: SpecialWordType[] = ['FREEZE', 'GOLD', 'TIME', 'SCANNER', 'STORM', 'DARKNESS', 'TRAP', 'LEADER_BLOCK', 'FROST_BITE', 'PARASITE'];
           mysteryResolvedType = allTypes[Math.floor(Math.random() * allTypes.length)];
           specialType = mysteryResolvedType;
@@ -2215,25 +3470,8 @@ export default function App() {
 
         let pointsToAdd = isHolidayCoal ? 0 : specialType === 'GOLD' ? guess.length + 10 : guess.length;
         
-        // Helper to check and consume shield
-        const hasShield = (user: string) => {
-          if (gameModeRef.current === 'holiday') return false;
-          const shields = sessionShieldsRef.current[user] || 0;
-          if (shields > 0) {
-            setSessionShields(prev => ({ ...prev, [user]: shields - 1 }));
-            return true;
-          }
-          return false;
-        };
-
         // Handle Special Effects
-        if (specialType === 'SHIELD') {
-          setSessionShields(prev => ({ 
-            ...prev, 
-            [rawUser]: Math.min((prev[rawUser] || 0) + 1, 3) 
-          }));
-          showFeedback(`${rawUser}: TARCZA ZDOBYTA! 🛡️`, "success", 'BONUS_SHIELD');
-        } else if (specialType === 'FREEZE') {
+        if (specialType === 'FREEZE') {
           setIsTimeFrozen(true);
           showFeedback(`${rawUser}: CZAS ZAMROŻONY! (10s)`, "freeze", 'BONUS_FREEZE');
           setTimeout(() => setIsTimeFrozen(false), 10000);
@@ -2257,37 +3495,21 @@ export default function App() {
             return next;
           });
         } else if (specialType === 'STORM') {
-          if (hasShield(rawUser)) {
-            showFeedback(`${rawUser}: TARCZA CHRONI PRZED SZTORMEM! 🛡️`, "success", 'BONUS_SHIELD');
-          } else {
-            shuffleLetters(true);
-            showFeedback(`SZTORM! LITERKI ZOSTAŁY PRZETASOWANE! 🌪️`, "hazard", 'HAZARD_STORM');
-          }
+          shuffleLetters(true);
+          showFeedback(`SZTORM! LITERKI ZOSTAŁY PRZETASOWANE! 🌪️`, "hazard", 'HAZARD_STORM');
         } else if (specialType === 'DARKNESS') {
-          if (hasShield(rawUser)) {
-            showFeedback(`${rawUser}: TARCZA CHRONI PRZED MROKIEM! 🛡️`, "success", 'BONUS_SHIELD');
-          } else {
-            showFeedback(`${rawUser}: MROK! (Litery Ukryte)`, "hazard", 'HAZARD_DARKNESS');
-            setIsDarknessActive(true);
-            setTimeout(() => setIsDarknessActive(false), 7000);
-          }
+          showFeedback(`${rawUser}: MROK! (Litery Ukryte)`, "hazard", 'HAZARD_DARKNESS');
+          setIsDarknessActive(true);
+          setTimeout(() => setIsDarknessActive(false), 7000);
         } else if (specialType === 'TRAP') {
-          if (hasShield(rawUser)) {
-            showFeedback(`${rawUser}: TARCZA CHRONI PRZED PUŁAPKĄ! 🛡️`, "success", 'BONUS_SHIELD');
-          } else {
-            showFeedback(`${rawUser}: PUŁAPKA! (-10s)`, "hazard", 'HAZARD_TRAP');
-            setTimeLeft(prev => Math.max(0, prev - 10));
-          }
+          showFeedback(`${rawUser}: PUŁAPKA! (-10s)`, "hazard", 'HAZARD_TRAP');
+          setTimeLeft(prev => Math.max(0, prev - 10));
         } else if (specialType === 'LEADER_BLOCK') {
           const actualLeader = (Object.entries(sessionScoresRef.current) as [string, number][]).sort((a, b) => b[1] - a[1])[0]?.[0];
           
           if (actualLeader && rawUser !== actualLeader) {
-            if (hasShield(actualLeader)) {
-              showFeedback(`LIDER ${actualLeader} UŻYŁ TARCZY! 🛡️`, "success", 'BONUS_SHIELD');
-            } else {
-              setBlockedPlayer({ username: actualLeader, expiresAt: Date.now() + 15000 });
-              showFeedback(`${rawUser} BLOKUJE LIDERA (${actualLeader})!`, "hazard", 'HAZARD_BLOCK');
-            }
+            setBlockedPlayer({ username: actualLeader, expiresAt: Date.now() + 15000 });
+            showFeedback(`${rawUser} BLOKUJE LIDERA (${actualLeader})!`, "hazard", 'HAZARD_BLOCK');
           } else if (actualLeader && rawUser === actualLeader) {
             pointsToAdd += 30;
             showFeedback(`LIDER ${rawUser} ZYSKUJE BONUS! (+30pkt)`, "success", 'BONUS_GOLD');
@@ -2297,29 +3519,21 @@ export default function App() {
             showFeedback(`${rawUser}: BONUS SPECJALNY! (+20pkt)`, "success", 'BONUS_GOLD');
           }
         } else if (specialType === 'SELF_STUN') {
-          if (hasShield(rawUser)) {
-            showFeedback(`${rawUser}: TARCZA CHRONI PRZED PARALIŻEM! 🛡️`, "success", 'BONUS_SHIELD');
-          } else {
-            setBlockedPlayer({ username: rawUser, expiresAt: Date.now() + 15000 });
-            showFeedback(`${rawUser}: PARALIŻ! Zablokowany na 15s 🚫`, "hazard", 'HAZARD_STUN');
-          }
+          setBlockedPlayer({ username: rawUser, expiresAt: Date.now() + 15000 });
+          showFeedback(`${rawUser}: PARALIŻ! Zablokowany na 15s 🚫`, "hazard", 'HAZARD_STUN');
         } else if (specialType === 'FROST_BITE') {
-          if (hasShield(rawUser)) {
-            showFeedback(`${rawUser}: TARCZA CHRONI PRZED MROŹNYM POWIEWEM! 🛡️`, "success", 'BONUS_SHIELD');
-          } else {
-            const undiscovered = possibleAnswersRef.current.filter(w => 
-              w !== currentLevelRef.current.masterWord && 
-              !foundWordsRef.current.find(fw => fw.word === w) &&
-              !(frozenWordsRef.current[w] && Date.now() < frozenWordsRef.current[w])
-            );
+          const undiscovered = possibleAnswersRef.current.filter(w => 
+            w !== currentLevelRef.current.masterWord && 
+            !foundWordsRef.current.find(fw => fw.word === w) &&
+            !(frozenWordsRef.current[w] && Date.now() < frozenWordsRef.current[w])
+          );
 
-            if (undiscovered.length > 0) {
-              const targetWord = undiscovered[Math.floor(Math.random() * undiscovered.length)];
-              setFrozenWords(prev => ({ ...prev, [targetWord]: Date.now() + 10000 }));
-              showFeedback(`${rawUser} aktywował SZRON! Zamrożono: ${targetWord} ❄️`, "hazard", 'HAZARD_FROST_BITE');
-            } else {
-              showFeedback(`${rawUser}: SZRON! (Brak słów do zamrożenia)`, "hazard", 'HAZARD_FROST_BITE');
-            }
+          if (undiscovered.length > 0) {
+            const targetWord = undiscovered[Math.floor(Math.random() * undiscovered.length)];
+            setFrozenWords(prev => ({ ...prev, [targetWord]: Date.now() + 10000 }));
+            showFeedback(`${rawUser} aktywował SZRON! Zamrożono: ${targetWord} ❄️`, "hazard", 'HAZARD_FROST_BITE');
+          } else {
+            showFeedback(`${rawUser}: SZRON! (Brak słów do zamrożenia)`, "hazard", 'HAZARD_FROST_BITE');
           }
         } else if (specialType === 'PARASITE') {
           const otherPlayers = Object.keys(sessionScoresRef.current).filter(u => u.toLowerCase() !== rawUser.toLowerCase());
@@ -2348,7 +3562,8 @@ export default function App() {
              currentStreak: 0, 
              maxStreak: 0,
              maxLevelReached: 0,
-             totalShields: 0,
+             maxHardcoreLevelReached: 0,
+             hardcorePoints: 0,
              teamMvp: 0,
              blueTeamMvp: 0,
              redTeamMvp: 0,
@@ -2368,7 +3583,12 @@ export default function App() {
               maxLevelReached: gameModeRef.current === 'solo'
                 ? Math.max(userData.maxLevelReached || 0, levelIndexRef.current + 1)
                 : (userData.maxLevelReached || 0),
-              totalShields: specialType === 'SHIELD' ? (userData.totalShields || 0) + 1 : (userData.totalShields || 0),
+              maxHardcoreLevelReached: gameModeRef.current === 'hardcore'
+                ? Math.max(userData.maxHardcoreLevelReached || 0, levelIndexRef.current + 1)
+                : (userData.maxHardcoreLevelReached || 0),
+              ...(gameModeRef.current === 'hardcore'
+                ? { hardcorePoints: (userData.hardcorePoints || 0) + pointsToAdd }
+                : {}),
               ...(isHolidayActiveRef.current && gameModeRef.current === 'holiday'
                 ? {
                     holidayPoints: existingHolidayPoints + pointsToAdd,
@@ -2416,7 +3636,23 @@ export default function App() {
 
         // 4. Update round words
         const wordTeam = (userTeam === 'blue' || userTeam === 'red') ? userTeam : undefined;
-        setFoundWords(prev => [...prev, { word: guess, user: rawUser, points: pointsToAdd, team: wordTeam, isCoal: isHolidayCoal }]);
+        const isAmorFieldWord = gameModeRef.current === 'valentine' && valentineAmorWordsRef.current.includes(guess);
+        setFoundWords(prev => [...prev, { word: guess, user: rawUser, points: pointsToAdd, team: wordTeam, isCoal: isHolidayCoal, isAmorField: isAmorFieldWord }]);
+
+        if (gameModeRef.current === 'hardcore' && possibleAnswersRef.current.length > 0) {
+          const hardcoreTarget = Math.ceil(possibleAnswersRef.current.length * 0.5);
+          if (processedWordsInRoundRef.current.size === hardcoreTarget) {
+            if (isMaster) {
+              setTimeout(() => {
+                if (gameStateRef.current === 'playing' && gameModeRef.current === 'hardcore') {
+                  showFeedback("MINIMUM 50% SŁÓWEK OSIĄGNIĘTE! AWANS ZAPEWNIONY!", "success");
+                }
+              }, 1100);
+            } else {
+              showFeedback("MINIMUM 50% SŁÓWEK OSIĄGNIĘTE! AWANS ZAPEWNIONY!", "success");
+            }
+          }
+        }
 
         // 5. Team Mode (Tug-of-War & Team Streaks)
         if (gameModeRef.current === 'teams') {
@@ -2639,7 +3875,7 @@ export default function App() {
                 'freeze',
                 6000
               );
-              playSound(AUDIO_PATHS.BONUS_SHIELD, 0.9);
+              playSound(AUDIO_PATHS.BONUS_SCANNER, 0.9);
             } else {
               showHolidaySnowNotice(
                 `❄️ [${teamLabel}] ${rawUser} ZŁAPAŁ PŁATEK ŚNIEGU! (${leftoverFlakes}/${SNOWFLAKES_PER_SNOWBALL})`,
@@ -2674,8 +3910,8 @@ export default function App() {
               setHolidayLastEvent({ team: scoringHolidayTeam, amount: guess.length, word: guess, user: rawUser, wasPresent: true });
               showFeedback(
                 scoringHolidayTeam === 'children'
-                  ? `🎄 DZIECI URATOWAŁY ŚWIĘTA! (10 / 10 PREZENTÓW!) 🎁`
-                  : `💚 GRINCH PRZEJĄŁ ŚWIĘTA! (10 / 10 PREZENTÓW!) 😈`,
+                  ? `🎄 DZIECI URATOWAŁY ŚWIĘTA! (${HOLIDAY_PRESENT_TARGET} / ${HOLIDAY_PRESENT_TARGET} PREZENTÓW!) 🎁`
+                  : `💚 GRINCH PRZEJĄŁ ŚWIĘTA! (${HOLIDAY_PRESENT_TARGET} / ${HOLIDAY_PRESENT_TARGET} PREZENTÓW!) 😈`,
                 "success"
               );
               triggerConfetti(true);
@@ -2685,7 +3921,7 @@ export default function App() {
               return;
             } else {
               triggerConfetti();
-              showFeedback(`🎁 [${teamLabel}] ${rawUser} ZDOBYWA PREZENT ("${guess}")! (${collected}/10) 🎁`, "success");
+              showFeedback(`🎁 [${teamLabel}] ${rawUser} ZDOBYWA PREZENT ("${guess}")! (${collected}/${HOLIDAY_PRESENT_TARGET}) 🎁`, "success");
             }
           }
 
@@ -2730,112 +3966,288 @@ export default function App() {
               isCoal: true
             });
           } else {
-            // Advance ONLY the scoring team's independent rope from Santa (0 -> SANTA_TRACK_THRESHOLD)
-            const pullAmount = Math.round(guess.length * SANTA_TRACK_MULTIPLIER * 100) / 100;
-            const curTracks = holidayTracksRef.current;
-            const rawNextTeamTrack = Math.round((curTracks[scoringHolidayTeam] + pullAmount) * 100) / 100;
-            let wasQueuedForNextRound = false;
+            const nowMs = Date.now();
+            const ropeFreezeExpires = holidayFrozenRopesRef.current[scoringHolidayTeam];
+            if (nowMs < ropeFreezeExpires) {
+              // Team can still solve words, but their rope does NOT grow while frozen
+              const frozenSecs = Math.max(1, Math.ceil((ropeFreezeExpires - nowMs) / 1000));
+              if (!wasPresentHit) {
+                showFeedback(`🧊 [${teamLabel}] ${rawUser}: "${guess}" ODGADNIĘTE — LINA ZAMROŻONA (${frozenSecs}s)!`, "freeze");
+              }
+              setHolidayLastEvent({
+                team: scoringHolidayTeam,
+                amount: 0,
+                word: guess,
+                user: rawUser,
+                wasPresent: wasPresentHit,
+                ropeFrozen: true
+              });
+            } else {
+              // Advance ONLY the scoring team's independent rope from Santa (0 -> SANTA_TRACK_THRESHOLD)
+              const pullAmount = Math.round(guess.length * SANTA_TRACK_MULTIPLIER * 100) / 100;
+              const curTracks = holidayTracksRef.current;
+              const rawNextTeamTrack = Math.round((curTracks[scoringHolidayTeam] + pullAmount) * 100) / 100;
+              let wasQueuedForNextRound = false;
 
-            if (rawNextTeamTrack >= SANTA_TRACK_THRESHOLD) {
-              // Team rope reached the edge! Reset ONLY this team's rope to 0 (Santa)
-              const nextTracks = {
-                ...curTracks,
-                [scoringHolidayTeam]: 0
-              };
-              holidayTracksRef.current = nextTracks;
-              setHolidayTracks(nextTracks);
-
-              // Only pick a word that is unguessed, has no active Present, is NOT Coal, AND is NOT frozen by !snow
-              const existingPresentWords = new Set(activeHolidayPresentsRef.current.map(p => p.word));
-              const freePool = possibleAnswersRef.current.filter(
-                w =>
-                  !processedWordsInRoundRef.current.has(w) &&
-                  !existingPresentWords.has(w) &&
-                  w !== holidayCoalWordRef.current &&
-                  !holidaySnowFrozenWordsRef.current.includes(w)
-              );
-
-              if (freePool.length > 0) {
-                const targetWord = freePool[Math.floor(Math.random() * freePool.length)];
-                const now = Date.now();
-                const newPresent: ActiveHolidayPresent = {
-                  word: targetWord,
-                  ownerTeam: scoringHolidayTeam,
-                  spawnedAt: now,
-                  exclusiveUntil: now + HOLIDAY_EXCLUSIVE_MS,
-                  unlockedAnnounced: false
+              if (rawNextTeamTrack >= SANTA_TRACK_THRESHOLD) {
+                // Team rope reached the edge! Reset ONLY this team's rope to 0 (Santa)
+                const nextTracks = {
+                  ...curTracks,
+                  [scoringHolidayTeam]: 0
                 };
+                holidayTracksRef.current = nextTracks;
+                setHolidayTracks(nextTracks);
 
-                const updatedPresentsList = [
-                  ...activeHolidayPresentsRef.current,
-                  newPresent
-                ];
-                activeHolidayPresentsRef.current = updatedPresentsList;
-                setActiveHolidayPresents(updatedPresentsList);
-                setHolidayNow(now);
-
-                // Reveal 50% of letters on targetWord
-                setHints(prev => {
-                  const existing = prev[targetWord] || [];
-                  const desiredCount = Math.min(targetWord.length - 1, Math.ceil(targetWord.length * 0.5));
-                  const nextRevealed = [...existing];
-                  const remainingIndices = Array.from({ length: targetWord.length }, (_, i) => i)
-                    .filter(i => !nextRevealed.includes(i))
-                    .sort(() => Math.random() - 0.5);
-
-                  while (nextRevealed.length < desiredCount && remainingIndices.length > 0) {
-                    const idxToReveal = remainingIndices.pop();
-                    if (idxToReveal !== undefined) nextRevealed.push(idxToReveal);
-                  }
-
-                  return {
-                    ...prev,
-                    [targetWord]: nextRevealed.sort((a, b) => a - b)
-                  };
-                });
-
-                showFeedback(
-                  `🎅 MIKOŁAJ RZUCIŁ PREZENT DLA ${teamLabel} NA "${targetWord}"! TYLKO ${teamLabel} PRZEZ 10s (50% LITER)! 🎁`,
-                  scoringHolidayTeam === 'children' ? "success" : "freeze"
+                // Only pick a word that is unguessed, has no active Present, is NOT Coal, AND is NOT frozen by !snow
+                const existingPresentWords = new Set(activeHolidayPresentsRef.current.map(p => p.word));
+                const freePool = possibleAnswersRef.current.filter(
+                  w =>
+                    !processedWordsInRoundRef.current.has(w) &&
+                    !existingPresentWords.has(w) &&
+                    w !== holidayCoalWordRef.current &&
+                    !holidaySnowFrozenWordsRef.current.includes(w)
                 );
-              } else {
-                // No free unguessed non-coal word left on this board -> queue Present for next round!
-                wasQueuedForNextRound = true;
-                const nextQueue = [...pendingHolidayPresentsRef.current, scoringHolidayTeam];
-                pendingHolidayPresentsRef.current = nextQueue;
-                setPendingHolidayPresents(nextQueue);
-                if (!wasPresentHit) {
+
+                if (freePool.length > 0) {
+                  const targetWord = freePool[Math.floor(Math.random() * freePool.length)];
+                  const now = Date.now();
+                  const newPresent: ActiveHolidayPresent = {
+                    word: targetWord,
+                    ownerTeam: scoringHolidayTeam,
+                    spawnedAt: now,
+                    exclusiveUntil: now + HOLIDAY_EXCLUSIVE_MS,
+                    unlockedAnnounced: false
+                  };
+
+                  const updatedPresentsList = [
+                    ...activeHolidayPresentsRef.current,
+                    newPresent
+                  ];
+                  activeHolidayPresentsRef.current = updatedPresentsList;
+                  setActiveHolidayPresents(updatedPresentsList);
+                  setHolidayNow(now);
+
+                  // Reveal 50% of letters on targetWord
+                  setHints(prev => {
+                    const existing = prev[targetWord] || [];
+                    const desiredCount = Math.min(targetWord.length - 1, Math.ceil(targetWord.length * 0.5));
+                    const nextRevealed = [...existing];
+                    const remainingIndices = Array.from({ length: targetWord.length }, (_, i) => i)
+                      .filter(i => !nextRevealed.includes(i))
+                      .sort(() => Math.random() - 0.5);
+
+                    while (nextRevealed.length < desiredCount && remainingIndices.length > 0) {
+                      const idxToReveal = remainingIndices.pop();
+                      if (idxToReveal !== undefined) nextRevealed.push(idxToReveal);
+                    }
+
+                    return {
+                      ...prev,
+                      [targetWord]: nextRevealed.sort((a, b) => a - b)
+                    };
+                  });
+
                   showFeedback(
-                    `🎁 [${teamLabel}] LINA NA MAKSA! BRAK WOLNEGO POLA — PREZENT PRZECHODZI NA NASTĘPNĄ RUNDĘ (10s + 50% LITER)!`,
-                    "freeze"
+                    `🎅 MIKOŁAJ RZUCIŁ PREZENT DLA ${teamLabel} NA "${targetWord}"! TYLKO ${teamLabel} PRZEZ 15s (50% LITER)! 🎁`,
+                    scoringHolidayTeam === 'children' ? "success" : "freeze"
                   );
+                } else {
+                  // No free unguessed non-coal word left on this board -> queue Present for next round!
+                  wasQueuedForNextRound = true;
+                  const nextQueue = [...pendingHolidayPresentsRef.current, scoringHolidayTeam];
+                  pendingHolidayPresentsRef.current = nextQueue;
+                  setPendingHolidayPresents(nextQueue);
+                  if (!wasPresentHit) {
+                    showFeedback(
+                      `🎁 [${teamLabel}] LINA NA MAKSA! BRAK WOLNEGO POLA — PREZENT PRZECHODZI NA NASTĘPNĄ RUNDĘ (15s + 50% LITER)!`,
+                      "freeze"
+                    );
+                  }
+                }
+              } else {
+                const nextTracks = {
+                  ...curTracks,
+                  [scoringHolidayTeam]: rawNextTeamTrack
+                };
+                holidayTracksRef.current = nextTracks;
+                setHolidayTracks(nextTracks);
+                if (!wasPresentHit) {
+                  showFeedback(`[${teamLabel}] ${rawUser}: +${pullAmount} NA LINIE (${rawNextTeamTrack}/${SANTA_TRACK_THRESHOLD})`, "success");
                 }
               }
-            } else {
-              const nextTracks = {
-                ...curTracks,
-                [scoringHolidayTeam]: rawNextTeamTrack
+
+              setHolidayLastEvent({
+                team: scoringHolidayTeam,
+                amount: pullAmount,
+                word: guess,
+                user: rawUser,
+                wasPresent: wasPresentHit,
+                queuedPresent: wasQueuedForNextRound
+              });
+            }
+          }
+        }
+
+        // 7. Easter Mode ("Jajko Niespodzianka" — Round 1 Egg Hunt, Round 2+ Passing Stink Bomb +10s)
+        if (gameModeRef.current === 'easter') {
+          if (teamRoundRef.current === 1) {
+            if (!easterEggFinderRef.current && easterHiddenEggWordRef.current === guess) {
+              easterEggFinderRef.current = rawUser;
+              setEasterEggFinder(rawUser);
+              const foundOrigin = {
+                reason: 'found_word' as const,
+                recipient: rawUser,
+                word: guess
               };
-              holidayTracksRef.current = nextTracks;
-              setHolidayTracks(nextTracks);
-              if (!wasPresentHit) {
-                showFeedback(`[${teamLabel}] ${rawUser}: +${pullAmount} NA LINIE (${rawNextTeamTrack}/${SANTA_TRACK_THRESHOLD})`, "success");
+              easterEggOriginRef.current = foundOrigin;
+              setEasterEggOrigin(foundOrigin);
+              setEasterLastEvent({
+                type: 'found',
+                message: `🥚✨ ${rawUser} ODKRYŁ JAJKO NIESPODZIANKĘ W SŁOWIE "${guess}"!`
+              });
+              triggerConfetti();
+              showFeedback(`🥚✨ ${rawUser} ZNALAZŁ UKRYTE JAJKO! PO RUNDZIE WSKAŻE CEL (!cel)!`, "success");
+            }
+          } else {
+            const currentHolder = easterEggHolderRef.current;
+            if (currentHolder && userKey === currentHolder.toLowerCase()) {
+              const others = easterAlivePlayersRef.current.filter(p => p.toLowerCase() !== userKey);
+              if (others.length > 0) {
+                const nextHolder = others[Math.floor(Math.random() * others.length)];
+                easterEggHolderRef.current = nextHolder;
+                setEasterEggHolder(nextHolder);
+
+                // Do NOT reset timer — just add +10 seconds capped at 45s
+                const nextBombTime = Math.min(EASTER_EGG_MAX_TIME, easterEggTimeLeftRef.current + EASTER_EGG_PASS_BONUS);
+                easterEggTimeLeftRef.current = nextBombTime;
+                setEasterEggTimeLeft(nextBombTime);
+                if (nextBombTime >= EASTER_LOW_TIME_THRESHOLD) {
+                  easterLowTimeRevealDoneRef.current = false;
+                }
+
+                if (easterPassTimeoutRef.current) {
+                  clearTimeout(easterPassTimeoutRef.current);
+                }
+                easterPassPauseRef.current = true;
+                setEasterPassOverlay({
+                  show: true,
+                  fromPlayer: rawUser,
+                  toPlayer: nextHolder,
+                  word: guess,
+                  bonusSeconds: EASTER_EGG_PASS_BONUS,
+                  newSecondsLeft: nextBombTime
+                });
+                easterPassTimeoutRef.current = setTimeout(() => {
+                  easterPassPauseRef.current = false;
+                  setEasterPassOverlay(prev => ({ ...prev, show: false }));
+                  easterPassTimeoutRef.current = null;
+                }, 2100);
+
+                setEasterLastEvent({
+                  type: 'pass',
+                  message: `🥚💨 ${rawUser} PODAŁ JAJKO → ${nextHolder} (+${EASTER_EGG_PASS_BONUS}s → ${nextBombTime}s)`
+                });
+                showFeedback(`🥚💨 ${rawUser} ODDAŁ JAJKO DO ${nextHolder}! (+${EASTER_EGG_PASS_BONUS}s → ${nextBombTime}s)`, "success", 'WORD_CORRECT');
               }
             }
+          }
+        }
 
-            setHolidayLastEvent({
-              team: scoringHolidayTeam,
-              amount: pullAmount,
-              word: guess,
-              user: rawUser,
-              wasPresent: wasPresentHit,
-              queuedPresent: wasQueuedForNextRound
+        // 8. Valentine Mode ("Walentynkowe Duety — Bicie Serc")
+        if (gameModeRef.current === 'valentine') {
+          const activePair = valentinePairsRef.current.find(
+            p => p.alive && (p.player1.toLowerCase() === userKey || p.player2.toLowerCase() === userKey)
+          );
+          if (activePair) {
+            const isAmorField = valentineAmorWordsRef.current.includes(guess);
+            const pulseGain = guess.length + (isAmorField ? 5 : 0);
+            const nextPulse = Math.min(100, activePair.pulse + pulseGain);
+            const nextScore = activePair.score + pointsToAdd;
+            const isPlayer1 = activePair.player1.toLowerCase() === userKey;
+            const isPlayer2 = activePair.player2.toLowerCase() === userKey;
+
+            const updatedPairs = valentinePairsRef.current.map(p =>
+              p.id === activePair.id
+                ? {
+                    ...p,
+                    pulse: nextPulse,
+                    score: nextScore,
+                    player1Score: isPlayer1 ? p.player1Score + pointsToAdd : p.player1Score,
+                    player2Score: isPlayer2 ? p.player2Score + pointsToAdd : p.player2Score
+                  }
+                : p
+            );
+            valentinePairsRef.current = updatedPairs;
+            setValentinePairs(updatedPairs);
+
+            valentinePairRoundAnsweredRef.current[activePair.id] =
+              (valentinePairRoundAnsweredRef.current[activePair.id] || 0) + 1;
+
+            setValentineLastEvent({
+              type: 'pulse',
+              message: isAmorField
+                ? `💘🏹 ${rawUser} (${activePair.player1} & ${activePair.player2}) trafił POLE AMORA "${guess}" (+5% pulsu)!`
+                : `💘 ${rawUser} (${activePair.player1} & ${activePair.player2}) trafił "${guess}"`
             });
+            showFeedback(
+              isAmorField
+                ? `💘🏹 ${rawUser}: TRAFIONO POLE AMORA! +${pointsToAdd} PKT (+5% BONUS PULSU)!`
+                : `💘 ${rawUser} (${activePair.player1} ❤️ ${activePair.player2}): +${pointsToAdd} PKT ("${guess}")!`,
+              "success",
+              isAmorField ? 'BONUS_GOLD' : isMaster ? 'MASTER_WORD_CORRECT' : 'WORD_CORRECT'
+            );
+          } else if (valentineAmorRef.current && valentineAmorRef.current.username.toLowerCase() === userKey) {
+            const curAmor = valentineAmorRef.current;
+            const nextCharge = curAmor.chargeWords + 1;
+            const earnedArrow = nextCharge >= 2;
+            const nextAmor: ValentineAmor = {
+              ...curAmor,
+              score: curAmor.score + pointsToAdd,
+              chargeWords: earnedArrow ? 0 : nextCharge,
+              arrows: curAmor.arrows + (earnedArrow ? 1 : 0)
+            };
+            valentineAmorRef.current = nextAmor;
+            setValentineAmor(nextAmor);
+
+            setValentineLastEvent({
+              type: 'bachelor',
+              message: earnedArrow
+                ? `💘🏹 Amor ${rawUser} zdobył +${pointsToAdd} pkt i naładował Strzałę (!arrow)!`
+                : `💘 Amor ${rawUser} zdobył +${pointsToAdd} pkt za "${guess}"!`
+            });
+            showFeedback(
+              earnedArrow
+                ? `💘🏹 AMOR ${rawUser}: +${pointsToAdd} PKT • STRZAŁA GOTOWA (${nextAmor.arrows})! WPISZ !arrow`
+                : `💘 AMOR ${rawUser}: +${pointsToAdd} PKT (STRZAŁA: ${nextAmor.chargeWords}/2)`,
+              "success",
+              earnedArrow ? 'BONUS_MYSTERY' : isMaster ? 'MASTER_WORD_CORRECT' : 'WORD_CORRECT'
+            );
+          } else {
+            const bachelor = valentineBachelorsRef.current.find(b => b.username.toLowerCase() === userKey);
+            if (bachelor) {
+              const updatedBachelors = valentineBachelorsRef.current.map(b =>
+                b.username.toLowerCase() === userKey
+                  ? { ...b, score: b.score + pointsToAdd }
+                  : b
+              );
+              valentineBachelorsRef.current = updatedBachelors;
+              setValentineBachelors(updatedBachelors);
+
+              setValentineLastEvent({
+                type: 'bachelor',
+                message: `🏹 Kawaler ${rawUser} zdobył +${pointsToAdd} pkt za "${guess}"!`
+              });
+              showFeedback(
+                `🏹 Kawaler ${rawUser}: +${pointsToAdd} PKT!`,
+                "success",
+                isMaster ? 'MASTER_WORD_CORRECT' : 'WORD_CORRECT'
+              );
+            }
           }
         }
       }
     }
-  }, [addDebugLog, playSound, processRoundResults, showFeedback, showHolidaySnowNotice, shuffleLetters, triggerConfetti]);
+  }, [addDebugLog, confirmEasterTargetPick, playSound, processRoundResults, showFeedback, showHolidaySnowNotice, shuffleLetters, triggerConfetti, triggerValentineArrowStrike]);
 
   const processIncomingChatMessageRef = useRef(processIncomingChatMessage);
   useEffect(() => {
@@ -2965,9 +4377,13 @@ export default function App() {
   }, [showFeedback]);
 
   const removePlayerFromLobby = useCallback((username: string) => {
+    const userKey = username.toLowerCase();
     setTeamLobbyPlayers(prev => prev.filter(p => p !== username));
     setBlueTeam(prev => prev.filter(p => p !== username));
     setRedTeam(prev => prev.filter(p => p !== username));
+    setValentineLobbyPairs(prev => prev.filter(p => p.player1.toLowerCase() !== userKey && p.player2.toLowerCase() !== userKey));
+    setValentineLobbyBachelor(prev => (prev && prev.toLowerCase() === userKey ? null : prev));
+    setValentineSelectedPlayer(prev => (prev && prev.toLowerCase() === userKey ? null : prev));
   }, []);
 
   const addTestPlayer = useCallback(() => {
@@ -3070,6 +4486,8 @@ export default function App() {
     setActiveSnowflakes([]);
     activeSnowflakesRef.current = [];
     nextSnowflakeSpawnAtRef.current = 0;
+    setHolidayFrozenRopes({ children: 0, grinch: 0 });
+    holidayFrozenRopesRef.current = { children: 0, grinch: 0 };
     setHolidaySnowFrozenWords([]);
     holidaySnowFrozenWordsRef.current = [];
     setHolidayRoundMvps({ children: null, grinch: null });
@@ -3087,6 +4505,253 @@ export default function App() {
     setGameState('countdown');
   }, [blueTeam.length, redTeam.length, generateLevelSequence, addDebugLog, isConnected, activeChannel, showFeedback, randomizeHolidayAvatars]);
 
+  const startEasterGame = useCallback(() => {
+    if (!isConnected) {
+      showFeedback("NAJPIERW POŁĄCZ BOTA Z KONTEM TWITCH!", "error");
+      addDebugLog("Easter game start blocked: Twitch disconnected", { channel: activeChannel });
+      return;
+    }
+    if (teamLobbyPlayers.length < 2) {
+      showFeedback("POTRZEBA MINIMUM 2 GRACZY (!join)!", "error");
+      return;
+    }
+    addDebugLog("Starting Easter Session (Jajko Niespodzianka)", { players: teamLobbyPlayers.length });
+    setLevelSequence(generateLevelSequence());
+    setLevelIndex(0);
+    setFoundWords([]);
+    setSessionScores({});
+    awardProcessedRef.current = false;
+    sessionAwardedRef.current = false;
+    lettersPoolRef.current = [];
+    setBlockedPlayer(null);
+    currentSessionIdRef.current = Math.random().toString(36).substring(7);
+    lastProcessedLevelRef.current = -1;
+    processedWordsInRoundRef.current.clear();
+    teamRoundRef.current = 1;
+    setTeamRound(1);
+    setTeamScores({ blue: 0, red: 0 });
+    setTeamPlayerStats({});
+    setHints({});
+    setFrozenWords({});
+    setActiveParasites({});
+    setActiveAdrenaline(null);
+    matchEndingRef.current = false;
+    if (easterExplosionTimeoutRef.current) {
+      clearTimeout(easterExplosionTimeoutRef.current);
+      easterExplosionTimeoutRef.current = null;
+    }
+    if (easterPassTimeoutRef.current) {
+      clearTimeout(easterPassTimeoutRef.current);
+      easterPassTimeoutRef.current = null;
+    }
+    if (easterTargetIntroTimeoutRef.current) {
+      clearTimeout(easterTargetIntroTimeoutRef.current);
+      easterTargetIntroTimeoutRef.current = null;
+    }
+    const aliveList = [...teamLobbyPlayers];
+    easterAlivePlayersRef.current = aliveList;
+    setEasterAlivePlayers(aliveList);
+    easterEliminatedPlayersRef.current = [];
+    setEasterEliminatedPlayers([]);
+    easterHiddenEggWordRef.current = null;
+    setEasterHiddenEggWord(null);
+    easterEggFinderRef.current = null;
+    setEasterEggFinder(null);
+    easterEggOriginRef.current = null;
+    setEasterEggOrigin(null);
+    easterEggHolderRef.current = null;
+    setEasterEggHolder(null);
+    easterEggTimeLeftRef.current = EASTER_EGG_MAX_TIME;
+    setEasterEggTimeLeft(EASTER_EGG_MAX_TIME);
+    easterMatchWinnerRef.current = null;
+    setEasterMatchWinner(null);
+    setEasterLastEvent(null);
+    setEasterStinkExplosion({ show: false, victimName: '' });
+    setEasterPassOverlay(prev => ({ ...prev, show: false }));
+    setEasterTargetIntro(prev => ({ ...prev, show: false }));
+    easterLowTimeRevealDoneRef.current = false;
+    easterExplosionPauseRef.current = false;
+    easterPassPauseRef.current = false;
+    easterTargetIntroPauseRef.current = false;
+    setEasterBasketStage(0);
+    setTimeLeft(INITIAL_TIME);
+    setCountdownValue(5);
+    setGameState('countdown');
+  }, [teamLobbyPlayers, generateLevelSequence, addDebugLog, isConnected, activeChannel, showFeedback]);
+
+  const drawValentinePairs = useCallback(() => {
+    if (teamLobbyPlayers.length < 2) {
+      showFeedback("POTRZEBA MINIMUM 2 GRACZY (!join), ABY WYLOSOWAĆ PARĘ!", "error");
+      return;
+    }
+    const shuffled = [...teamLobbyPlayers].sort(() => Math.random() - 0.5);
+    const pairs: Array<{ id: string; player1: string; player2: string }> = [];
+    for (let i = 0; i + 1 < shuffled.length; i += 2) {
+      pairs.push({
+        id: `pair_${i / 2 + 1}_${Math.random().toString(36).slice(2, 6)}`,
+        player1: shuffled[i],
+        player2: shuffled[i + 1]
+      });
+    }
+    const leftover = shuffled.length % 2 === 1 ? shuffled[shuffled.length - 1] : null;
+    setValentineLobbyPairs(pairs);
+    setValentineLobbyBachelor(leftover);
+    setValentineSelectedPlayer(null);
+    playSound(AUDIO_PATHS.BONUS_MYSTERY, 0.85);
+    showFeedback(
+      leftover
+        ? `💘 WYLOSOWANO ${pairs.length} ${pairs.length === 1 ? 'PARĘ' : 'PARY'} + AMOR: ${leftover}!`
+        : `💘 WYLOSOWANO ${pairs.length} ${pairs.length === 1 ? 'PARĘ' : pairs.length < 5 ? 'PARY' : 'PAR'}!`,
+      "success"
+    );
+  }, [teamLobbyPlayers, playSound, showFeedback]);
+
+  const handleValentineSelectForPair = useCallback((player: string) => {
+    const pKey = player.toLowerCase();
+    const isAlreadyInPair = valentineLobbyPairs.some(
+      p => p.player1.toLowerCase() === pKey || p.player2.toLowerCase() === pKey
+    );
+    if (isAlreadyInPair) return;
+
+    if (valentineLobbyBachelor && valentineLobbyBachelor.toLowerCase() === pKey) {
+      setValentineLobbyBachelor(null);
+      return;
+    }
+
+    if (!valentineSelectedPlayer) {
+      setValentineSelectedPlayer(player);
+      return;
+    }
+    if (valentineSelectedPlayer.toLowerCase() === pKey) {
+      setValentineSelectedPlayer(null);
+      return;
+    }
+
+    const newPair = {
+      id: `pair_manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      player1: valentineSelectedPlayer,
+      player2: player
+    };
+    setValentineLobbyPairs(prev => [...prev, newPair]);
+    setValentineSelectedPlayer(null);
+    playSound(AUDIO_PATHS.BONUS_MYSTERY, 0.55);
+    showFeedback(`💘 UTWORZONO PARĘ: ${newPair.player1} ❤️ ${newPair.player2}!`, "success");
+  }, [valentineLobbyPairs, valentineLobbyBachelor, valentineSelectedPlayer, playSound, showFeedback]);
+
+  const swapValentinePairOrder = useCallback((pairId: string) => {
+    setValentineLobbyPairs(prev =>
+      prev.map(p => (p.id === pairId ? { ...p, player1: p.player2, player2: p.player1 } : p))
+    );
+  }, []);
+
+  const removeValentinePair = useCallback((pairId: string) => {
+    setValentineLobbyPairs(prev => prev.filter(p => p.id !== pairId));
+    setValentineSelectedPlayer(null);
+  }, []);
+
+  const assignValentineAmor = useCallback((player: string) => {
+    const pKey = player.toLowerCase();
+    const isAlreadyInPair = valentineLobbyPairs.some(
+      p => p.player1.toLowerCase() === pKey || p.player2.toLowerCase() === pKey
+    );
+    if (isAlreadyInPair) return;
+    if (valentineLobbyBachelor && valentineLobbyBachelor.toLowerCase() === pKey) {
+      setValentineLobbyBachelor(null);
+      return;
+    }
+    setValentineLobbyBachelor(player);
+    if (valentineSelectedPlayer && valentineSelectedPlayer.toLowerCase() === pKey) {
+      setValentineSelectedPlayer(null);
+    }
+    showFeedback(`💘 ${player} USTAWIONY JAKO AMOR!`, "success");
+  }, [valentineLobbyPairs, valentineLobbyBachelor, valentineSelectedPlayer, showFeedback]);
+
+  const startValentineGame = useCallback(() => {
+    if (!isConnected) {
+      showFeedback("NAJPIERW POŁĄCZ BOTA Z KONTEM TWITCH!", "error");
+      addDebugLog("Valentine game start blocked: Twitch disconnected", { channel: activeChannel });
+      return;
+    }
+    if (valentineLobbyPairs.length === 0) {
+      showFeedback("NAJPIERW UŁÓŻ LUB WYLOSUJ PARY!", "error");
+      return;
+    }
+
+    const assignedKeys = new Set<string>();
+    valentineLobbyPairs.forEach(p => {
+      assignedKeys.add(p.player1.toLowerCase());
+      assignedKeys.add(p.player2.toLowerCase());
+    });
+    if (valentineLobbyBachelor) {
+      assignedKeys.add(valentineLobbyBachelor.toLowerCase());
+    }
+    const unassignedPlayers = teamLobbyPlayers.filter(p => !assignedKeys.has(p.toLowerCase()));
+    const effectiveAmorName = valentineLobbyBachelor || (unassignedPlayers.length === 1 ? unassignedPlayers[0] : null);
+    if (!valentineLobbyBachelor && effectiveAmorName) {
+      setValentineLobbyBachelor(effectiveAmorName);
+    }
+
+    addDebugLog("Starting Valentine Session (Walentynkowe Duety)", {
+      pairs: valentineLobbyPairs.length,
+      amor: effectiveAmorName
+    });
+    setLevelSequence(generateLevelSequence());
+    setLevelIndex(0);
+    setFoundWords([]);
+    setSessionScores({});
+    awardProcessedRef.current = false;
+    sessionAwardedRef.current = false;
+    lettersPoolRef.current = [];
+    setBlockedPlayer(null);
+    currentSessionIdRef.current = Math.random().toString(36).substring(7);
+    lastProcessedLevelRef.current = -1;
+    processedWordsInRoundRef.current.clear();
+    teamRoundRef.current = 1;
+    setTeamRound(1);
+    setTeamScores({ blue: 0, red: 0 });
+    setTeamPlayerStats({});
+    setHints({});
+    setFrozenWords({});
+    setActiveParasites({});
+    setActiveAdrenaline(null);
+    matchEndingRef.current = false;
+
+    const initialPairs: ValentinePair[] = valentineLobbyPairs.map(p => ({
+      id: p.id,
+      player1: p.player1,
+      player2: p.player2,
+      pulse: 50,
+      score: 0,
+      player1Score: 0,
+      player2Score: 0,
+      alive: true
+    }));
+    const initialAmor: ValentineAmor | null = effectiveAmorName
+      ? { username: effectiveAmorName, score: 0, chargeWords: 0, arrows: 0 }
+      : null;
+
+    valentinePairsRef.current = initialPairs;
+    setValentinePairs(initialPairs);
+    valentineBachelorsRef.current = [];
+    setValentineBachelors([]);
+    valentineAmorRef.current = initialAmor;
+    setValentineAmor(initialAmor);
+    valentineAmorWordsRef.current = [];
+    setValentineAmorWords([]);
+    valentineWinnerRef.current = null;
+    setValentineWinner(null);
+    setValentineLastEvent(null);
+    setValentineSelectedPlayer(null);
+    valentineInitialPairCountRef.current = initialPairs.length;
+    valentinePairRoundAnsweredRef.current = {};
+    const snap: Record<string, number> = {};
+    initialPairs.forEach(p => { snap[p.id] = 50; });
+    valentineRoundStartPulseRef.current = snap;
+
+    setTimeLeft(INITIAL_TIME);
+    setGameState('valentineTurnIntro');
+  }, [isConnected, activeChannel, valentineLobbyPairs, valentineLobbyBachelor, teamLobbyPlayers, generateLevelSequence, addDebugLog, showFeedback]);
+
   const getPlayerTeam = useCallback((username: string): 'blue' | 'red' | 'spectator' => {
     const u = username.toLowerCase();
     if (blueTeam.some(p => p.toLowerCase() === u)) return 'blue';
@@ -3095,7 +4760,7 @@ export default function App() {
   }, [blueTeam, redTeam]);
 
   const startGame = () => {
-    addDebugLog("Starting New Session", {});
+    addDebugLog("Starting New Session", { mode: gameModeRef.current });
     setFoundWords([]);
     setSessionScores({});
     awardProcessedRef.current = false;
@@ -3105,9 +4770,11 @@ export default function App() {
     currentSessionIdRef.current = Math.random().toString(36).substring(7);
     lastProcessedLevelRef.current = -1;
     processedWordsInRoundRef.current.clear();
+    setTimeLeft(INITIAL_TIME);
     setHolidayTreeStage(0);
+    setEasterBasketStage(0);
     setHolidayCompanionReaction(null);
-    randomizeHolidayAvatars('solo', true);
+    randomizeHolidayAvatars(gameModeRef.current, true);
     setCountdownValue(5);
     setGameState('countdown');
   };
@@ -3122,12 +4789,24 @@ export default function App() {
       const top = sorted[0];
       // Only return if they have more than the min threshold to be a leader
       // Also ensure the userKey is in the correct casing (lowercase for mapping)
-      return (top && (sortFn(top, ['', { points: 0, wins: 0, roundWins: 0, gameWins: 0, masterWordWins: 0, currentStreak: 0, maxStreak: 0, maxLevelReached: 0, totalShields: 0, teamMvp: 0, holidayPoints: 0, displayName: '' }] as [string, UserStats]) < 0)) ? top[0].toLowerCase() : null;
+      return (top && (sortFn(top, ['', { points: 0, wins: 0, roundWins: 0, gameWins: 0, masterWordWins: 0, currentStreak: 0, maxStreak: 0, maxLevelReached: 0, teamMvp: 0, holidayPoints: 0, displayName: '' }] as [string, UserStats]) < 0)) ? top[0].toLowerCase() : null;
     };
 
     const holidaySorted = statsEntries
       .filter(([_, u]) => u.holidaySeasonKey === currentHolidaySeasonId && (u.holidayPoints || 0) > 0)
       .sort((a, b) => (b[1].holidayPoints || 0) - (a[1].holidayPoints || 0) || b[1].points - a[1].points);
+
+    const hardcoreSorted = statsEntries
+      .filter(([_, u]) => (u.hardcorePoints || 0) > 0)
+      .sort((a, b) => (b[1].hardcorePoints || 0) - (a[1].hardcorePoints || 0) || b[1].points - a[1].points);
+
+    const easterSorted = statsEntries
+      .filter(([_, u]) => (u.easterWins || 0) > 0)
+      .sort((a, b) => (b[1].easterWins || 0) - (a[1].easterWins || 0) || b[1].points - a[1].points);
+
+    const valentineSorted = statsEntries
+      .filter(([_, u]) => (u.valentineWins || 0) > 0)
+      .sort((a, b) => (b[1].valentineWins || 0) - (a[1].valentineWins || 0) || b[1].points - a[1].points);
 
     return {
       points: getTop((a, b) => b[1].points - a[1].points),
@@ -3136,16 +4815,28 @@ export default function App() {
       master: getTop((a, b) => (b[1].masterWordWins || 0) - (a[1].masterWordWins || 0)),
       streak: getTop((a, b) => (b[1].maxStreak || 0) - (a[1].maxStreak || 0)),
       teamMvp: getTop((a, b) => (b[1].teamMvp || 0) - (a[1].teamMvp || 0)),
-      holiday: holidaySorted[0] ? holidaySorted[0][0].toLowerCase() : null
+      holiday: holidaySorted[0] ? holidaySorted[0][0].toLowerCase() : null,
+      hardcore: hardcoreSorted[0] ? hardcoreSorted[0][0].toLowerCase() : null,
+      easter: easterSorted[0] ? easterSorted[0][0].toLowerCase() : null,
+      valentine: valentineSorted[0] ? valentineSorted[0][0].toLowerCase() : null
     };
   }, [globalStats, currentHolidaySeasonId]);
 
   const UserBadges = ({ username, size = "w-3 h-3" }: { username: string, size?: string }) => {
     const userKey = username.toLowerCase();
-    const badgesData: Array<{ icon?: any; customSantaHat?: boolean; color: string; label: string }> = [];
+    const badgesData: Array<{ icon?: any; customSantaHat?: boolean; customEasterEgg?: boolean; customValentineHeart?: boolean; color: string; label: string }> = [];
     
     if (isHolidayActive && leaders.holiday === userKey) {
       badgesData.push({ customSantaHat: true, color: "text-red-500", label: "KRÓL ŚWIĄT #1 (CZAPKA MIKOŁAJA)" });
+    }
+    if (isEasterActive && leaders.easter === userKey) {
+      badgesData.push({ customEasterEgg: true, color: "text-amber-300", label: "KRÓL WIELKANOCY #1 (PISANKA)" });
+    }
+    if (isValentineActive && leaders.valentine === userKey) {
+      badgesData.push({ customValentineHeart: true, color: "text-rose-400", label: "KRÓL WALENTYNEK #1 (SERCE AMORA)" });
+    }
+    if (leaders.hardcore === userKey) {
+      badgesData.push({ icon: Skull, color: "text-orange-500", label: "KRÓL HARDCORE #1 (CZASZKA)" });
     }
     if (leaders.points === userKey) badgesData.push({ icon: Trophy, color: "text-yellow-500", label: "LIDER PUNKTÓW" });
     if (leaders.roundWins === userKey) badgesData.push({ icon: Trophy, color: "text-green-400", label: "LIDER WYGRANYCH RUND" });
@@ -3162,6 +4853,10 @@ export default function App() {
           <div key={i} className="relative group/badge flex items-center">
             {b.customSantaHat ? (
               <SantaHatBadge className={`${size} drop-shadow-[0_0_4px_rgba(250,204,21,0.55)] cursor-help`} />
+            ) : b.customEasterEgg ? (
+              <EasterEggBadge className={`${size} drop-shadow-[0_0_4px_rgba(250,204,21,0.65)] cursor-help`} />
+            ) : b.customValentineHeart ? (
+              <ValentineHeartBadge className={`${size} drop-shadow-[0_0_5px_rgba(251,113,133,0.7)] cursor-help`} />
             ) : (
               <b.icon className={`${size} ${b.color} drop-shadow-[0_0_2px_rgba(0,0,0,0.5)] cursor-help`} />
             )}
@@ -3194,6 +4889,38 @@ export default function App() {
       )}
       {isHolidayActive && <HolidaySantaSleigh show={showSantaSleigh} />}
       {isHolidayActive && <HolidayGarland />}
+      {isEasterActive && <EasterSpringParticles breezeMode={easterBreezeMode} />}
+      {isEasterActive && <EasterMeadowStrip />}
+      {isEasterActive && (gameState === 'lobby' || gameState === 'playing' || gameState === 'countdown' || gameState === 'easterTargetPick') && (
+        <EasterGrowingBasket stage={gameState === 'lobby' ? 10 : easterBasketStage} variant="background" />
+      )}
+      {isEasterActive && <EasterBunnyHop show={showEasterBunny} />}
+      {isEasterActive && <EasterStinkExplosion show={easterStinkExplosion.show} victimName={easterStinkExplosion.victimName} />}
+      {isEasterActive && (
+        <EasterEggPassOverlay
+          show={easterPassOverlay.show}
+          fromPlayer={easterPassOverlay.fromPlayer}
+          toPlayer={easterPassOverlay.toPlayer}
+          word={easterPassOverlay.word}
+          bonusSeconds={easterPassOverlay.bonusSeconds}
+          newSecondsLeft={easterPassOverlay.newSecondsLeft}
+        />
+      )}
+      {isEasterActive && (
+        <EasterTargetIntroOverlay
+          show={easterTargetIntro.show}
+          targetName={easterTargetIntro.targetName}
+          targetNumber={easterTargetIntro.targetNumber}
+          pickedBy={easterTargetIntro.pickedBy}
+          bombSeconds={easterTargetIntro.bombSeconds}
+        />
+      )}
+      {isEasterActive && <EasterGarland />}
+      {isValentineActive && <ValentinePetalsCanvas breezeMode={valentineBreezeMode} />}
+      {isValentineActive && <ValentineRoseStrip />}
+      {isValentineActive && <ValentineCupidFlyby show={showValentineCupid} />}
+      {isValentineActive && <ValentineArrowStrike strikeKey={valentineArrowStrikeKey} />}
+      {isValentineActive && <ValentineGarland />}
       {/* Changelog Modal */}
       <AnimatePresence>
         {showChangelog && (
@@ -3519,7 +5246,13 @@ export default function App() {
 
                                 <button
                                   type="button"
-                                  onClick={() => setDevForceHolidayTheme(prev => !prev)}
+                                  onClick={() => {
+                                    setDevForceHolidayTheme(prev => {
+                                      const next = !prev;
+                                      if (next) setDevForceEasterTheme(false);
+                                      return next;
+                                    });
+                                  }}
                                   className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer active:scale-95 ${
                                     devForceHolidayTheme
                                       ? 'bg-emerald-600 text-white border-yellow-400 shadow-[0_0_15px_rgba(250,204,21,0.35)]'
@@ -3532,6 +5265,142 @@ export default function App() {
                               <p className="text-[10px] text-white/40 leading-relaxed">
                                 Pozwala przetestować śnieg w tle oraz motyw kolorystyczny (czerwień, zieleń, biel, złoto) również poza okresem od 6 grudnia do 6 stycznia.
                               </p>
+                            </div>
+
+                            {/* Developer Override: Easter Theme */}
+                            <div className="p-4 rounded-2xl bg-black/40 border border-white/10 text-left space-y-3">
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                  <div className={`p-2 rounded-xl border ${isEasterActive ? 'bg-violet-500/20 border-amber-300/50 text-amber-300' : 'bg-white/5 border-white/10 text-white/40'}`}>
+                                    <EasterEggBadge className="w-5 h-5" />
+                                  </div>
+                                  <div>
+                                    <span className="text-xs font-black text-white uppercase tracking-wider block">
+                                      KLIMAT WIELKANOCNY (AUTO: -14 DNI / +7 DNI)
+                                    </span>
+                                    <span className="text-[9px] text-text-secondary uppercase block">
+                                      Data systemowa: {isEasterDate ? 'W OKRESIE WIELKANOCNYM ✅' : 'POZA TERMINEM (AUTO WYŁ.)'}
+                                    </span>
+                                    <span className="text-[9px] text-amber-200/80 font-mono block mt-0.5 tabular-nums">
+                                      {(() => {
+                                        const fmt = new Intl.DateTimeFormat('pl-PL', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                                        const win = getEasterPeriodWindow(new Date().getFullYear());
+                                        return `Auto-okno: ${fmt.format(win.start)} – ${fmt.format(win.end)} (Wielkanoc: ${fmt.format(win.easterSunday)})`;
+                                      })()}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDevForceEasterTheme(prev => {
+                                      const next = !prev;
+                                      if (next) {
+                                        setDevForceHolidayTheme(false);
+                                        setDevForceValentineTheme(false);
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                  className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer active:scale-95 ${
+                                    devForceEasterTheme
+                                      ? 'bg-violet-600 text-white border-amber-300 shadow-[0_0_15px_rgba(192,132,252,0.4)]'
+                                      : 'bg-white/5 text-white/60 border-white/10 hover:bg-white/10 hover:text-white'
+                                  }`}
+                                >
+                                  {devForceEasterTheme ? 'WYMUSZONY: WŁ' : 'WYMUSZONY: WYŁ'}
+                                </button>
+                              </div>
+                              <p className="text-[10px] text-white/40 leading-relaxed">
+                                Gra sama wylicza datę Wielkanocy co roku i włącza edycję automatycznie od 2 tygodni przed do tygodnia po świętach (tutaj możesz wymusić ją w dowolnym dniu roku).
+                              </p>
+                            </div>
+
+                            {/* Developer Override: Valentine Theme */}
+                            <div className="p-4 rounded-2xl bg-black/40 border border-white/10 text-left space-y-3">
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                  <div className={`p-2 rounded-xl border ${isValentineActive ? 'bg-rose-500/20 border-pink-300/50 text-rose-300' : 'bg-white/5 border-white/10 text-white/40'}`}>
+                                    <ValentineHeartBadge className="w-5 h-5" />
+                                  </div>
+                                  <div>
+                                    <span className="text-xs font-black text-white uppercase tracking-wider block">
+                                      KLIMAT WALENTYNKOWY (10 – 17 LUTEGO)
+                                    </span>
+                                    <span className="text-[9px] text-text-secondary uppercase block">
+                                      Data systemowa: {isValentineDate ? 'W OKRESIE WALENTYNKOWYM ✅' : 'POZA TERMINEM (AUTO WYŁ.)'}
+                                    </span>
+                                    <span className="text-[9px] text-pink-200/80 font-mono block mt-0.5 tabular-nums">
+                                      {(() => {
+                                        const fmt = new Intl.DateTimeFormat('pl-PL', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                                        const win = getValentinePeriodWindow(new Date().getFullYear());
+                                        return `Auto-okno: ${fmt.format(win.start)} – ${fmt.format(win.end)} (Walentynki: ${fmt.format(win.valentinesDay)})`;
+                                      })()}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDevForceValentineTheme(prev => {
+                                      const next = !prev;
+                                      if (next) {
+                                        setDevForceHolidayTheme(false);
+                                        setDevForceEasterTheme(false);
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                  className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer active:scale-95 ${
+                                    devForceValentineTheme
+                                      ? 'bg-rose-600 text-white border-amber-200 shadow-[0_0_15px_rgba(225,29,72,0.45)]'
+                                      : 'bg-white/5 text-white/60 border-white/10 hover:bg-white/10 hover:text-white'
+                                  }`}
+                                >
+                                  {devForceValentineTheme ? 'WYMUSZONY: WŁ' : 'WYMUSZONY: WYŁ'}
+                                </button>
+                              </div>
+                              <p className="text-[10px] text-white/40 leading-relaxed">
+                                Pozwala przetestować motyw walentynkowy (bordowy aksamit, płatki róż, podgląd trybu Walentynkowe Duety oraz przelot Amora) o każdej porze roku.
+                              </p>
+                            </div>
+
+                            {/* Developer Toggles for Teaser / Previews (1 week before premiere) */}
+                            <div className="p-4 rounded-2xl bg-black/40 border border-white/10 text-left space-y-3">
+                              <span className="text-xs font-black text-white uppercase tracking-wider block">
+                                TESTOWANIE ZAPOWIEDZI (TEASERÓW) W MENU
+                              </span>
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setDevForceHolidayPreview(prev => !prev)}
+                                  className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase border transition-all cursor-pointer ${
+                                    devForceHolidayPreview ? 'bg-yellow-500 text-black border-yellow-300' : 'bg-white/5 text-white/70 border-white/10'
+                                  }`}
+                                >
+                                  Świąteczny Teaser: {devForceHolidayPreview ? 'WŁ' : 'WYŁ'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDevForceEasterPreview(prev => !prev)}
+                                  className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase border transition-all cursor-pointer ${
+                                    devForceEasterPreview ? 'bg-amber-300 text-black border-amber-200' : 'bg-white/5 text-white/70 border-white/10'
+                                  }`}
+                                >
+                                  Wielkanocny Teaser: {devForceEasterPreview ? 'WŁ' : 'WYŁ'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDevForceValentinePreview(prev => !prev)}
+                                  className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase border transition-all cursor-pointer ${
+                                    devForceValentinePreview ? 'bg-rose-400 text-black border-rose-300' : 'bg-white/5 text-white/70 border-white/10'
+                                  }`}
+                                >
+                                  Walentynkowy Teaser: {devForceValentinePreview ? 'WŁ' : 'WYŁ'}
+                                </button>
+                              </div>
                             </div>
 
                             <p className="text-[9px] font-medium text-white/20 uppercase max-w-[200px] mx-auto italic">Aby edytować changelog, zmień zawartość pliku src/changelog.json</p>
@@ -3618,14 +5487,26 @@ export default function App() {
                         ? 'INSTRUKCJA GRY DRUŻYNOWEJ'
                         : helpTab === 'holiday'
                           ? 'INSTRUKCJA: DZIECI vs GRINCH'
-                          : 'INSTRUKCJA GRY KLASYCZNEJ'}
+                          : helpTab === 'easter'
+                            ? 'INSTRUKCJA: JAJKO NIESPODZIANKA'
+                            : helpTab === 'valentine'
+                              ? 'INSTRUKCJA: WALENTYNKOWE DUETY'
+                              : helpTab === 'hardcore'
+                                ? 'INSTRUKCJA: TRYB HARDCORE'
+                                : 'INSTRUKCJA GRY KLASYCZNEJ'}
                     </h2>
                     <p className="text-[10px] font-black tracking-widest text-text-secondary uppercase opacity-60">
                       {helpTab === 'teams'
                         ? 'BITWA CZATU • PRZECIĄGANIE LINY • ZASADY & MVP'
                         : helpTab === 'holiday'
-                          ? 'TRYB ŚWIĄTECZNY • MIKOŁAJ PO ŚRODKU • CEL: 10 PREZENTÓW'
-                          : 'ZASADY I BONUSY SPECJALNE (TRYB FFA)'}
+                          ? `TRYB ŚWIĄTECZNY • MIKOŁAJ PO ŚRODKU • CEL: ${HOLIDAY_PRESENT_TARGET} PREZENTÓW`
+                          : helpTab === 'easter'
+                            ? 'WIELKANOCNY SURVIVAL • !join & !cel • BOMBA 45s (+10s BEZ RESETU)'
+                            : helpTab === 'valentine'
+                              ? 'WALENTYNKOWE DUETY • TYLKO !join / !leave • BICIE SERC & ZMIANA PARTNERÓW'
+                              : helpTab === 'hardcore'
+                                ? 'CZYSTA WIEDZA • BRAK BONUSÓW I KAR • UKRYTA PLANSZA'
+                                : 'ZASADY I BONUSY SPECJALNE (TRYB FFA)'}
                     </p>
                   </div>
                   <button 
@@ -3637,7 +5518,7 @@ export default function App() {
                 </div>
 
                 {/* Tab Switcher */}
-                <div className={`grid ${isHolidayActive ? 'grid-cols-3' : 'grid-cols-2'} gap-2 bg-black/40 p-1.5 rounded-2xl border border-white/10`}>
+                <div className={`grid ${(isHolidayActive || isEasterActive || isValentineActive) ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'} gap-2 bg-black/40 p-1.5 rounded-2xl border border-white/10`}>
                   <button
                     onClick={() => setHelpTab('solo')}
                     className={`py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer ${
@@ -3648,6 +5529,17 @@ export default function App() {
                   >
                     <Trophy className="w-4 h-4 shrink-0" />
                     <span>KLASYCZNY</span>
+                  </button>
+                  <button
+                    onClick={() => setHelpTab('hardcore')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                      helpTab === 'hardcore'
+                        ? 'bg-gradient-to-r from-orange-600 via-red-600 to-rose-700 text-white shadow-[0_0_15px_rgba(234,88,12,0.5)]'
+                        : 'text-orange-300/80 hover:text-white hover:bg-orange-950/50'
+                    }`}
+                  >
+                    <Skull className="w-4 h-4 text-orange-300 shrink-0" />
+                    <span>HARDCORE</span>
                   </button>
                   <button
                     onClick={() => setHelpTab('teams')}
@@ -3673,11 +5565,73 @@ export default function App() {
                       <span>DZIECI vs GRINCH</span>
                     </button>
                   )}
+                  {isEasterActive && (
+                    <button
+                      onClick={() => setHelpTab('easter')}
+                      className={`py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                        helpTab === 'easter'
+                          ? 'bg-gradient-to-r from-violet-600 via-fuchsia-600 to-amber-500 text-white shadow-[0_0_15px_rgba(192,132,252,0.5)]'
+                          : 'text-amber-200/80 hover:text-white hover:bg-violet-950/60'
+                      }`}
+                    >
+                      <EasterEggBadge className="w-4 h-4 shrink-0" />
+                      <span>JAJKO NIESPODZIANKA</span>
+                    </button>
+                  )}
+                  {isValentineActive && (
+                    <button
+                      onClick={() => setHelpTab('valentine')}
+                      className={`py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                        helpTab === 'valentine'
+                          ? 'bg-gradient-to-r from-rose-600 via-pink-600 to-amber-400 text-white shadow-[0_0_15px_rgba(225,29,72,0.5)]'
+                          : 'text-rose-200/80 hover:text-white hover:bg-rose-950/60'
+                      }`}
+                    >
+                      <ValentineHeartBadge className="w-4 h-4 shrink-0" />
+                      <span>WALENTYNKOWE DUETY</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
               <div className="flex-1 overflow-y-auto p-6 md:p-8 custom-scrollbar space-y-8">
-                {helpTab === 'holiday' ? (
+                {helpTab === 'hardcore' ? (
+                  <>
+                    <div className="space-y-4">
+                      <h3 className="text-xs font-black tracking-[0.3em] text-orange-400 uppercase flex items-center gap-2">
+                        <Skull className="w-4 h-4 text-red-400" /> ZASADY TRYBU HARDCORE
+                      </h3>
+                      <div className="grid gap-3">
+                        <div className="bg-orange-500/10 border border-orange-500/25 p-4 rounded-2xl">
+                          <h4 className="text-sm font-black text-orange-300 uppercase mb-1">❓ NIEWIDOCZNA PLANSZA • CEL: 50% SŁÓWEK</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Na starcie rundy <span className="text-white font-bold">nie widać liczby haseł ani długości poszczególnych słów</span>. Każde słowo pojawia się na ekranie dopiero po odgadnięciu na czacie! Aby przejść do kolejnego poziomu, musicie odkryć <span className="text-orange-300 font-bold">co najmniej połowę (50%) puli możliwych słówek</span>.
+                          </p>
+                        </div>
+                        <div className="bg-red-500/10 border border-red-500/25 p-4 rounded-2xl">
+                          <h4 className="text-sm font-black text-red-400 uppercase mb-1">⚔️ CZYSTA GRA — ZERO BONUSÓW I PODPOWIEDZI</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Brak pól specjalnych (złotych słów, zamrożenia czasu, mroku, sztormu, pułapek), brak automatycznych podpowiedzi liter po 30s oraz <span className="text-white font-bold">brak odkrywania ukrytej/fałszywej litery pod koniec rundy</span>. Liczy się wyłącznie czas i Wasza głowa!
+                          </p>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="bg-white/5 border border-white/10 p-4 rounded-2xl">
+                            <h4 className="text-xs font-black text-yellow-400 uppercase mb-1">POZIOM 10+: UKRYTA LITERA (?)</h4>
+                            <p className="text-[11px] text-text-secondary leading-relaxed">
+                              Już od <span className="text-white font-bold">10. poziomu</span> jedna litera na kole jest ukryta pod znakiem zapytania <span className="text-yellow-300 font-bold">(?)</span> aż do odgadnięcia hasła głównego.
+                            </p>
+                          </div>
+                          <div className="bg-white/5 border border-white/10 p-4 rounded-2xl">
+                            <h4 className="text-xs font-black text-rose-400 uppercase mb-1">POZIOM 20+: FAŁSZYWA LITERA</h4>
+                            <p className="text-[11px] text-text-secondary leading-relaxed">
+                              Od <span className="text-white font-bold">20. poziomu</span> dochodzi dodatkowo <span className="text-rose-300 font-bold">fałszywa litera (zmyłka)</span>, która nie zmienia koloru nawet w ostatnich 30 sekundach.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : helpTab === 'holiday' ? (
                   <>
                     {/* SECTION 1: DWIE NIEZALEŻNE LINY OD MIKOŁAJA */}
                     <div className="space-y-4">
@@ -3715,10 +5669,10 @@ export default function App() {
                             <div className="w-8 h-8 rounded-lg bg-red-600/30 border border-yellow-400/40 flex items-center justify-center text-yellow-300">
                               <Gift className="w-4 h-4" />
                             </div>
-                            <h4 className="text-xs font-black text-red-300 uppercase">RZUT PREZENTU + 50% LITER + 10s</h4>
+                            <h4 className="text-xs font-black text-red-300 uppercase">RZUT PREZENTU + 50% LITER + 15s</h4>
                           </div>
                           <p className="text-[11px] text-text-secondary leading-relaxed">
-                            Gdy lina drużyny dobije do <span className="text-white font-bold">15 PKT</span>, wraca na <span className="text-white font-bold">0</span>, a Mikołaj rzuca <span className="text-yellow-300 font-bold">🎁 Prezent</span> na wolne hasło z <span className="text-white font-bold">50% odsłoniętych liter</span> i <span className="text-white font-bold">10s wyłączności</span> (potem otwarty dla obu drużyn)!
+                            Gdy lina drużyny dobije do <span className="text-white font-bold">15 PKT</span>, wraca na <span className="text-white font-bold">0</span>, a Mikołaj rzuca <span className="text-yellow-300 font-bold">🎁 Prezent</span> na wolne hasło z <span className="text-white font-bold">50% odsłoniętych liter</span> i <span className="text-white font-bold">15s wyłączności</span> (potem otwarty dla obu drużyn)!
                           </p>
                         </div>
 
@@ -3730,7 +5684,7 @@ export default function App() {
                             <h4 className="text-xs font-black text-emerald-300 uppercase">BRAK WOLNEGO POLA = NASTĘPNA RUNDA</h4>
                           </div>
                           <p className="text-[11px] text-text-secondary leading-relaxed">
-                            Obie drużyny mogą zrespić swoje prezenty jednocześnie! Jeśli zostało tylko 1 wolne pole i szybsza drużyna je zajęła (lub plansza się skończyła), prezent drugiej drużyny <span className="text-yellow-300 font-bold">przechodzi na następną rundę</span> (z 10s i 50% liter), chyba że gra się zakończy.
+                            Obie drużyny mogą zrespić swoje prezenty jednocześnie! Jeśli zostało tylko 1 wolne pole i szybsza drużyna je zajęła (lub plansza się skończyła), prezent drugiej drużyny <span className="text-yellow-300 font-bold">przechodzi na następną rundę</span> (z 15s i 50% liter), chyba że gra się zakończy.
                           </p>
                         </div>
                       </div>
@@ -3747,9 +5701,9 @@ export default function App() {
                             <Gift className="w-6 h-6 text-white" />
                           </div>
                           <div>
-                            <h4 className="text-sm font-black text-yellow-300 uppercase">PIERWSZA DRUŻYNA DO 10 PREZENTÓW WYGRYWA!</h4>
+                            <h4 className="text-sm font-black text-yellow-300 uppercase">PIERWSZA DRUŻYNA DO {HOLIDAY_PRESENT_TARGET} PREZENTÓW WYGRYWA!</h4>
                             <p className="text-[11px] text-text-secondary leading-relaxed">
-                              Odgadnięcie słowa z aktywnym Prezentem daje <span className="text-white font-bold">+1 Prezent</span> dla drużyny rozwiązującej. Gdy <span className="text-red-400 font-bold">Dzieci</span> zbiorą 10 – ratują Święta! Gdy <span className="text-emerald-400 font-bold">Grinch</span> zbierze 10 – przejmuje Święta!
+                              Odgadnięcie słowa z aktywnym Prezentem daje <span className="text-white font-bold">+1 Prezent</span> dla drużyny rozwiązującej. Gdy <span className="text-red-400 font-bold">Dzieci</span> zbiorą {HOLIDAY_PRESENT_TARGET} – ratują Święta! Gdy <span className="text-emerald-400 font-bold">Grinch</span> zbierze {HOLIDAY_PRESENT_TARGET} – przejmuje Święta!
                             </p>
                           </div>
                         </div>
@@ -3773,7 +5727,7 @@ export default function App() {
                           <div>
                             <h4 className="text-sm font-black text-cyan-300 uppercase">PŁATKI ŚNIEGU, ŚNIEŻKI I !snow (OD 2. RUNDY)</h4>
                             <p className="text-[11px] text-text-secondary leading-relaxed">
-                              Na dowolnych nieodkrytych polach (także na Prezentach i Węglu) losowo spadają <span className="text-cyan-200 font-bold">❄️ Płatki Śniegu</span> (zwykle 1, czasem 2), które po losowym czasie topnieją. Zebranie <span className="text-white font-bold">4 Płatków</span> tworzy <span className="text-white font-bold">⚪ Śnieżkę</span>! Od <span className="text-yellow-300 font-bold">2. rundy</span> MVP drużyny z poprzedniej rundy może użyć <span className="text-cyan-300 font-mono font-bold">!snow</span>, by zamrozić najdłuższe słowo na całą rundę (jeśli jest już odgadnięte, pojawia się komunikat nad czatem).
+                              Na dowolnych nieodkrytych polach (także na Prezentach i Węglu) losowo spadają <span className="text-cyan-200 font-bold">❄️ Płatki Śniegu</span> (zwykle 1, czasem 2), które po losowym czasie topnieją. Zebranie <span className="text-white font-bold">4 Płatków</span> tworzy <span className="text-white font-bold">⚪ Śnieżkę</span>! Od <span className="text-yellow-300 font-bold">2. rundy</span> MVP drużyny z poprzedniej rundy może użyć <span className="text-cyan-300 font-mono font-bold">!snow</span>, by <span className="text-white font-bold">zamrozić linę drużyny przeciwnej na 10 sekund</span> (przeciwnicy nadal mogą odpowiadać, ale ich lina nie rośnie!) oraz <span className="text-cyan-200 font-bold">zamrozić najdłuższe słowo na całą rundę</span> (jeśli jest już odgadnięte, mrozi tylko linę rywali).
                             </p>
                           </div>
                         </div>
@@ -3808,7 +5762,103 @@ export default function App() {
                         </div>
                         <div className="bg-cyan-950/40 border border-cyan-400/30 p-3 rounded-xl flex items-center justify-between gap-2">
                           <code className="text-xs font-mono font-black text-cyan-300 bg-black/40 px-2 py-1 rounded">!snow</code>
-                          <span className="text-[10px] text-cyan-200 uppercase font-bold text-right">MVP zamraża najdłuższe</span>
+                          <span className="text-[10px] text-cyan-200 uppercase font-bold text-right">Mrozi linę (10s) + najdłuższe</span>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : helpTab === 'easter' ? (
+                  <>
+                    <div className="space-y-4">
+                      <h3 className="text-xs font-black tracking-[0.3em] text-amber-300 uppercase flex items-center gap-2">
+                        <EasterEggBadge className="w-4 h-4" /> JAJKO NIESPODZIANKA (KAŻDY NA KAŻDEGO)
+                      </h3>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="bg-violet-950/35 border border-violet-400/30 p-4 rounded-2xl space-y-1.5">
+                          <h4 className="text-xs font-black text-amber-300 uppercase">🥚 1. ZAPISY (!join / !dolacz)</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            W lobby widzowie wpisują <span className="text-white font-mono font-bold">!join</span> lub <span className="text-white font-mono font-bold">!dolacz</span> (min. 2 graczy). Osoby spoza listy (oraz wyeliminowani) nie mogą zgadywać haseł.
+                          </p>
+                        </div>
+
+                        <div className="bg-amber-950/30 border border-amber-300/30 p-4 rounded-2xl space-y-1.5">
+                          <h4 className="text-xs font-black text-amber-200 uppercase">🔎 2. RUNDA 1: POLOWANIE + !cel</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Jedno niewidoczne słowo kryje <span className="text-amber-300 font-bold">Jajko Niespodziankę</span>. Jeśli nikt go nie odgadnie, trafia do lidera Rundy 1 (przy remisie decyduje losowanie). Po rundzie znalazca wpisuje <span className="text-white font-mono font-bold">!cel &lt;numer&gt;</span>, wskazując ofiarę na start 2. rundy!
+                          </p>
+                        </div>
+
+                        <div className="bg-emerald-950/30 border border-emerald-400/30 p-4 rounded-2xl space-y-1.5">
+                          <h4 className="text-xs font-black text-emerald-300 uppercase">💣 3. BOMBA 45s &amp; +10s BEZ RESETU</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Od 2. rundy pasek czasu pokazuje zegar bomby (<span className="text-white font-bold tabular-nums">45s</span>). Posiadacz jajka musi odgadnąć dowolne słowo — wtedy bomba przeskakuje na losowego żywego gracza i dodaje <span className="text-emerald-300 font-bold">+10s</span> (bez resetu zegara, max 45s).
+                          </p>
+                        </div>
+
+                        <div className="bg-lime-950/30 border border-lime-400/30 p-4 rounded-2xl space-y-1.5">
+                          <h4 className="text-xs font-black text-lime-300 uppercase">🤢 4. &lt;10s PANIKA &amp; ŚMIERDZĄCY WYBUCH</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Gdy zostaje poniżej <span className="text-white font-bold tabular-nums">10s</span>, odsłania się <span className="text-amber-200 font-bold">30% losowych słów</span>! Na <span className="text-lime-300 font-bold tabular-nums">0s</span> zgniłe jajko wybucha smrodem i eliminuje posiadacza. Wygrywa ostatni ocalały!
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3 pt-4 border-t border-white/5">
+                      <h3 className="text-xs font-black tracking-[0.3em] text-white uppercase flex items-center gap-2">
+                        <FaTwitch className="w-4 h-4 text-purple-400" /> KOMENDY NA CZACIE TWITCH
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="bg-white/5 border border-white/10 p-3 rounded-xl flex items-center justify-between gap-2">
+                          <code className="text-xs font-mono font-black text-amber-300 bg-black/40 px-2 py-1 rounded">!join</code>
+                          <span className="text-[10px] text-text-secondary uppercase font-bold text-right">Dołącz (!dolacz)</span>
+                        </div>
+                        <div className="bg-white/5 border border-white/10 p-3 rounded-xl flex items-center justify-between gap-2">
+                          <code className="text-xs font-mono font-black text-red-400 bg-black/40 px-2 py-1 rounded">!leave</code>
+                          <span className="text-[10px] text-text-secondary uppercase font-bold text-right">Opuść lobby</span>
+                        </div>
+                        <div className="bg-violet-950/40 border border-violet-400/35 p-3 rounded-xl flex items-center justify-between gap-2">
+                          <code className="text-xs font-mono font-black text-emerald-300 bg-black/40 px-2 py-1 rounded">!cel 2</code>
+                          <span className="text-[10px] text-violet-200 uppercase font-bold text-right">Wskaż cel (po 1. rundzie)</span>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : helpTab === 'valentine' ? (
+                  <>
+                    <div className="space-y-4">
+                      <h3 className="text-xs font-black tracking-[0.3em] text-rose-300 uppercase flex items-center gap-2">
+                        <ValentineHeartBadge className="w-4 h-4" /> WALENTYNKOWE DUETY — BICIE SERC &amp; AMOR
+                      </h3>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="bg-rose-950/35 border border-rose-400/30 p-4 rounded-2xl space-y-1.5">
+                          <h4 className="text-xs font-black text-rose-200 uppercase">💘 1. !join / !leave • PARY I AMOR</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            W lobby wpiszcie <span className="text-white font-mono font-bold">!join</span> lub <span className="text-white font-mono font-bold">!leave</span>. Nieparzysty gracz na starcie zostaje <span className="text-pink-200 font-bold">Amorem</span> — przy parzystej liczbie Amor jest losowany z pierwszej zerwanej pary (0%)!
+                          </p>
+                        </div>
+
+                        <div className="bg-pink-950/30 border border-pink-400/30 p-4 rounded-2xl space-y-1.5">
+                          <h4 className="text-xs font-black text-pink-200 uppercase">🏹 2. STRZAŁA AMORA (!arrow)</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Amor zgaduje co rundę na własne konto. Za każde <span className="text-white font-bold">2 odgadnięte słowa</span> ładuje 1 strzałę! Komenda <span className="text-amber-200 font-mono font-bold">!arrow</span> zamienia losowe nieodkryte słowo w <span className="text-amber-200 font-bold">Pole Amora</span> do końca rundy — mogą je zgadnąć <span className="text-emerald-300 font-bold">tylko pary (+5% pulsu)</span>!
+                          </p>
+                        </div>
+
+                        <div className="bg-amber-950/25 border border-amber-300/30 p-4 rounded-2xl space-y-1.5">
+                          <h4 className="text-xs font-black text-amber-200 uppercase">💓 3. ZMIANA CO RUNDĘ &amp; PULS 50%</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Partnerzy zgadują na zmianę (P1 w R1, R3...; P2 w R2, R4...). Start: <span className="text-white font-bold">50% pulsu</span> (+litery% za słowo, <span className="text-amber-200 font-bold">+5% extra za Pole Amora</span>, brak słowa = <span className="text-rose-400 font-bold">-20%</span>).
+                          </p>
+                        </div>
+
+                        <div className="bg-rose-950/40 border border-rose-300/30 p-4 rounded-2xl space-y-1.5">
+                          <h4 className="text-xs font-black text-rose-300 uppercase">💔 4. 0% = KAWALEROWIE • FINAŁ</h4>
+                          <p className="text-[11px] text-text-secondary leading-relaxed">
+                            Przy <span className="text-rose-400 font-bold">0%</span> para rozpada się na <span className="text-amber-200 font-bold">Kawalerów</span> (z własnymi punktami ze związku; nie mogą zgadnąć Pola Amora). Wygrywa <span className="text-amber-200 font-bold">ostatnia para</span> — jeśli wszystkie spadną do 0%, nikt nie wygrywa!
+                          </p>
                         </div>
                       </div>
                     </div>
@@ -4017,15 +6067,6 @@ export default function App() {
                         <Sparkles className="w-4 h-4" /> BONUSY SPECJALNE
                       </h3>
                       <div className="grid gap-2">
-                         <div className="flex items-center gap-4 bg-cyan-400/5 border border-cyan-400/10 p-4 rounded-2xl">
-                            <div className="w-12 h-12 bg-cyan-500 rounded-xl flex items-center justify-center shadow-[0_0_15px_rgba(6,182,212,0.3)] shrink-0">
-                              <ShieldCheck className="w-6 h-6 text-white" />
-                            </div>
-                            <div>
-                              <h4 className="text-sm font-black text-cyan-400 uppercase">TARCZA OCHRONNA</h4>
-                              <p className="text-[11px] text-text-secondary leading-relaxed">Automatycznie <span className="text-white font-bold">BLOKUJE NASTĘPNY NEGATYWNY EFEKT</span> (sztorm, mrok, pułapka, paraliż) lub blokadę lidera. Można posiadać <span className="text-white font-bold">max 3 tarcze</span> jednocześnie.</p>
-                            </div>
-                         </div>
                          <div className="flex items-center gap-4 bg-yellow-400/5 border border-yellow-400/10 p-4 rounded-2xl">
                             <div className="w-12 h-12 bg-yellow-500 rounded-xl flex items-center justify-center shadow-[0_0_15px_rgba(234,179,8,0.3)] shrink-0">
                               <Trophy className="w-6 h-6 text-white" />
@@ -4145,7 +6186,7 @@ export default function App() {
                                  <h4 className="text-sm font-black text-red-500 uppercase">PARALIŻ</h4>
                                  <span className="text-[8px] font-black bg-red-500/20 text-red-400 px-1.5 py-0.5 rounded border border-red-500/20 uppercase tracking-tighter shrink-0">OD 25. POZIOMU</span>
                               </div>
-                              <p className="text-[11px] text-text-secondary leading-relaxed">Gracz, który odkryje to słowo, zostaje <span className="text-white font-bold">ZABLOKOWANY NA 15 SEKUND</span>. Tarcza chroni przed tym efektem.</p>
+                              <p className="text-[11px] text-text-secondary leading-relaxed">Gracz, który odkryje to słowo, zostaje <span className="text-white font-bold">ZABLOKOWANY NA 15 SEKUND</span>.</p>
                             </div>
                          </div>
                       </div>
@@ -4246,7 +6287,6 @@ export default function App() {
                                 currentStreak: 0, 
                                 maxStreak: 0,
                                 maxLevelReached: 0,
-                                totalShields: 0,
                                 teamMvp: 0,
                                 blueTeamMvp: 0,
                                 redTeamMvp: 0
@@ -4284,7 +6324,7 @@ export default function App() {
       </AnimatePresence>
       
       {/* Compact Game Menu Top Right */}
-      {(gameState === 'playing' || gameState === 'countdown' || gameState === 'roundSummary') && (
+      {(gameState === 'playing' || gameState === 'countdown' || gameState === 'valentineTurnIntro' || gameState === 'roundSummary' || gameState === 'easterTargetPick') && (
         <div className="fixed top-3 right-3 md:top-5 md:right-5 z-50">
           <button
             type="button"
@@ -4309,14 +6349,14 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setHelpTab(gameMode === 'teams' ? 'teams' : gameMode === 'holiday' ? 'holiday' : 'solo');
+                    setHelpTab(gameMode === 'teams' ? 'teams' : gameMode === 'holiday' ? 'holiday' : gameMode === 'easter' ? 'easter' : gameMode === 'valentine' ? 'valentine' : gameMode === 'hardcore' ? 'hardcore' : 'solo');
                     setShowHelp(true);
                     setShowGameMenu(false);
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left text-xs font-bold text-text-secondary hover:text-white hover:bg-cyan-600/20 transition-colors"
                 >
                   <Info className="w-4 h-4 text-cyan-400" />
-                  {gameMode === 'teams' ? 'Instrukcja drużyny' : gameMode === 'holiday' ? 'Instrukcja świąteczna' : 'Instrukcja gry'}
+                  {gameMode === 'teams' ? 'Instrukcja drużyny' : gameMode === 'holiday' ? 'Instrukcja świąteczna' : gameMode === 'easter' ? 'Instrukcja Jajko Niesp.' : gameMode === 'valentine' ? 'Instrukcja walentynkowa' : gameMode === 'hardcore' ? 'Instrukcja Hardcore' : 'Instrukcja gry'}
                 </button>
                 <button
                   type="button"
@@ -4465,11 +6505,11 @@ export default function App() {
                         <span className="text-[8px] font-bold text-white/40 uppercase">Master Word</span>
                         <div className="bg-black/50 px-2 py-1 rounded text-xs font-mono text-yellow-500 flex justify-between items-center group overflow-hidden">
                           <span className="whitespace-nowrap overflow-hidden text-ellipsis">{currentLevel.masterWord}</span>
-                          <span className="text-[8px] text-white/20 group-hover:text-white/40 shrink-0 ml-2">{gameMode === 'teams' || gameMode === 'holiday' ? `RUNDA ${teamRound}` : `LEVEL ${levelIndex + 1}`}</span>
+                          <span className="text-[8px] text-white/20 group-hover:text-white/40 shrink-0 ml-2">{gameMode === 'teams' || gameMode === 'holiday' || gameMode === 'easter' || gameMode === 'valentine' ? `RUNDA ${teamRound}` : `LEVEL ${levelIndex + 1}`}</span>
                         </div>
                       </div>
 
-                      {gameMode === 'solo' && (
+                      {(gameMode === 'solo' || gameMode === 'hardcore') && (
                         <div className="flex flex-col gap-1">
                           <span className="text-[8px] font-bold text-white/40 uppercase">Jump to Level</span>
                           <div className="flex gap-2">
@@ -4527,6 +6567,7 @@ export default function App() {
                       </div>
 
                       {/* Team Specific Guesses */}
+                      {(gameMode === 'teams' || gameMode === 'holiday') && (
                       <div className="grid grid-cols-2 gap-1.5">
                         <button 
                           onClick={() => {
@@ -4583,6 +6624,7 @@ export default function App() {
                           {gameMode === 'holiday' ? '💚 Grinch' : '🔴 Czerwoni'}
                         </button>
                       </div>
+                      )}
 
                       <div className="grid grid-cols-2 gap-2">
                         <button 
@@ -4594,12 +6636,22 @@ export default function App() {
                               showFeedback("Brak wolnych haseł!", "hazard");
                               return;
                             }
-                            processIncomingChatMessage('DevTester', targetWord, { color: '#eab308' });
+                            const firstAlivePair = valentinePairsRef.current.find(p => p.alive);
+                            const valentineSender = firstAlivePair
+                              ? (teamRoundRef.current % 2 === 1 ? firstAlivePair.player1 : firstAlivePair.player2)
+                              : (valentineAmorRef.current?.username || valentineBachelorsRef.current[0]?.username || 'DevTester');
+                            const sender =
+                              gameMode === 'easter'
+                                ? ((teamRoundRef.current >= 2 ? easterEggHolderRef.current : null) || easterAlivePlayersRef.current[0] || 'DevTester')
+                                : gameMode === 'valentine'
+                                  ? valentineSender
+                                  : 'DevTester';
+                            processIncomingChatMessage(sender, targetWord, { color: '#eab308' });
                             if (custom) setDevCustomGuessWord("");
                           }}
-                          className="w-full flex items-center justify-center gap-1.5 bg-yellow-600/20 hover:bg-yellow-600/30 text-yellow-400 py-1.5 rounded-xl text-[10px] font-bold uppercase transition-colors"
+                          className="w-full flex items-center justify-center gap-1.5 bg-yellow-600/20 hover:bg-yellow-600/30 text-yellow-400 py-1.5 rounded-xl text-[10px] font-bold uppercase transition-colors cursor-pointer"
                         >
-                          <Sparkles className="w-3 h-3" /> Solo Guess
+                          <Sparkles className="w-3 h-3" /> {gameMode === 'easter' ? '💣 Jako Posiadacz' : gameMode === 'valentine' ? '💘 Jako Aktywny Partner' : 'Solo Guess'}
                         </button>
 
                         {gameMode === 'teams' && (
@@ -4619,12 +6671,33 @@ export default function App() {
                   )}
 
                   {/* Lobby specific dev buttons */}
-                  {(gameMode === 'teams' || gameMode === 'holiday') && gameState === 'lobby' && (
+                  {(gameMode === 'teams' || gameMode === 'holiday' || gameMode === 'easter' || gameMode === 'valentine') && gameState === 'lobby' && (
                     <button 
                       onClick={addTestPlayer}
-                      className="w-full flex items-center justify-center gap-1.5 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-400 py-1.5 rounded-xl text-[10px] font-bold uppercase transition-colors"
+                      className="w-full flex items-center justify-center gap-1.5 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-400 py-1.5 rounded-xl text-[10px] font-bold uppercase transition-colors cursor-pointer"
                     >
                       <UserPlus className="w-3 h-3" /> + Dodaj Gracza Testowego
+                    </button>
+                  )}
+
+                  {gameMode === 'easter' && gameState === 'easterTargetPick' && (
+                    <button
+                      onClick={() => confirmEasterTargetPick(1)}
+                      className="w-full flex items-center justify-center gap-1.5 bg-amber-500/25 hover:bg-amber-500/40 text-amber-200 py-1.5 rounded-xl text-[10px] font-black uppercase transition-colors border border-amber-300/30 cursor-pointer"
+                    >
+                      🎯 Symuluj !cel 1
+                    </button>
+                  )}
+
+                  {gameMode === 'valentine' && gameState === 'valentineTurnIntro' && (
+                    <button
+                      onClick={() => {
+                        setCountdownValue(5);
+                        setGameState('countdown');
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 py-1.5 rounded-xl text-[10px] font-black uppercase transition-colors border border-rose-300/30 cursor-pointer"
+                    >
+                      ⏱️ Rozpocznij odliczanie
                     </button>
                   )}
 
@@ -4746,7 +6819,7 @@ export default function App() {
                               }
                               return { ...prev, [targetWord]: nextIdx.sort((a, b) => a - b) };
                             });
-                            showFeedback(`🎁 Prezent dla DZIECI na "${targetWord}" (50% liter, 10s)!`, "success");
+                            showFeedback(`🎁 Prezent dla DZIECI na "${targetWord}" (50% liter, 15s)!`, "success");
                           }}
                           className="bg-red-600/30 hover:bg-red-600/50 text-yellow-200 py-1 rounded text-[9px] font-bold transition-colors"
                         >
@@ -4787,7 +6860,7 @@ export default function App() {
                               }
                               return { ...prev, [targetWord]: nextIdx.sort((a, b) => a - b) };
                             });
-                            showFeedback(`🎁 Prezent dla GRINCHA na "${targetWord}" (50% liter, 10s)!`, "freeze");
+                            showFeedback(`🎁 Prezent dla GRINCHA na "${targetWord}" (50% liter, 15s)!`, "freeze");
                           }}
                           className="bg-emerald-600/30 hover:bg-emerald-600/50 text-lime-200 py-1 rounded text-[9px] font-bold transition-colors"
                         >
@@ -4847,7 +6920,7 @@ export default function App() {
                           }}
                           className="bg-red-600/30 hover:bg-red-600/50 text-yellow-200 py-1 rounded text-[9px] font-bold transition-colors"
                         >
-                          🎄 Win Dzieci (10)
+                          🎄 Win Dzieci ({HOLIDAY_PRESENT_TARGET})
                         </button>
                         <button 
                           onClick={() => {
@@ -4861,11 +6934,235 @@ export default function App() {
                           }}
                           className="bg-emerald-600/30 hover:bg-emerald-600/50 text-lime-200 py-1 rounded text-[9px] font-bold transition-colors"
                         >
-                          💚 Win Grinch (10)
+                          💚 Win Grinch ({HOLIDAY_PRESENT_TARGET})
                         </button>
                       </div>
                     </div>
                   )}
+
+                  {gameMode === 'easter' && gameState === 'playing' && (() => {
+                    const activeEasterSender =
+                      (teamRound >= 2 ? easterEggHolder : null) || easterAlivePlayers[0] || 'Gracz';
+                    const sendAsHolder = () => {
+                      const text = devEasterHolderText.trim();
+                      if (!text) {
+                        showFeedback("Wpisz słowo lub wiadomość!", "hazard");
+                        return;
+                      }
+                      processIncomingChatMessage(activeEasterSender, text, { color: '#a3e635' });
+                      setDevEasterHolderText("");
+                    };
+                    return (
+                    <div className="pt-1 border-t border-white/5 space-y-1.5">
+                      <div className="flex justify-between items-center text-[8px] font-mono text-amber-200/80">
+                        <span>R:{teamRound} • Żywi:{easterAlivePlayers.length}</span>
+                        <span>{teamRound === 1 ? `🥚${easterEggFinder || '?'}` : `💣${easterEggHolder || '-'} (${easterEggTimeLeft}s)`}</span>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[8px] font-bold text-lime-300/80 uppercase truncate">
+                          Wpisz jako {teamRound >= 2 ? `💣 ${activeEasterSender}` : `🥚 ${activeEasterSender}`}
+                        </span>
+                        <div className="flex gap-1">
+                          <input
+                            type="text"
+                            placeholder="Wpisz słowo na czat..."
+                            value={devEasterHolderText}
+                            onChange={(e) => setDevEasterHolderText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                sendAsHolder();
+                              }
+                            }}
+                            className="flex-1 min-w-0 bg-black/50 px-2 py-1 rounded-lg text-[11px] font-mono text-white border border-lime-400/30 placeholder:text-white/25"
+                          />
+                          <button
+                            type="button"
+                            onClick={sendAsHolder}
+                            className="px-2.5 py-1 rounded-lg bg-lime-500/25 hover:bg-lime-500/40 text-lime-200 border border-lime-400/40 text-[9px] font-black uppercase transition-colors cursor-pointer shrink-0"
+                          >
+                            Wyślij
+                          </button>
+                        </div>
+                      </div>
+
+                      {teamRound === 1 ? (
+                        <button
+                          onClick={() => {
+                            const secret = easterHiddenEggWordRef.current;
+                            const finder = easterAlivePlayersRef.current[0] || 'DevTester';
+                            if (!secret || processedWordsInRoundRef.current.has(secret)) {
+                              showFeedback("Jajko zostało już odnalezione lub brak słowa!", "error");
+                              return;
+                            }
+                            processIncomingChatMessage(finder, secret, { color: '#facc15' });
+                          }}
+                          className="w-full bg-amber-500/25 hover:bg-amber-500/40 text-amber-200 border border-amber-300/40 py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors cursor-pointer"
+                        >
+                          🥚 Odgadnij Słowo z Jajkiem
+                        </button>
+                      ) : (
+                        <div className="space-y-1">
+                          <button
+                            onClick={() => {
+                              const custom = devCustomGuessWord.trim();
+                              const unplayed = possibleAnswers.filter(w => !foundWords.some(fw => fw.word === w));
+                              const word = custom || unplayed[0];
+                              const holder = easterEggHolderRef.current || easterAlivePlayersRef.current[0];
+                              if (!word || !holder) {
+                                showFeedback("Brak hasła lub posiadacza!", "error");
+                                return;
+                              }
+                              processIncomingChatMessage(holder, word, { color: '#a3e635' });
+                              if (custom) setDevCustomGuessWord("");
+                            }}
+                            className="w-full bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-200 border border-emerald-400/40 py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors cursor-pointer"
+                          >
+                            🥚 Podaj ({easterEggHolder || 'Holder'}) +10s
+                          </button>
+                          <div className="grid grid-cols-2 gap-1">
+                            <button
+                              onClick={() => {
+                                easterEggTimeLeftRef.current = 9;
+                                setEasterEggTimeLeft(9);
+                                showFeedback("⏱️ Ustawiono 9s na bombie (<10s)!", "freeze");
+                              }}
+                              className="bg-violet-600/30 hover:bg-violet-600/50 text-violet-200 py-1 rounded text-[9px] font-bold transition-colors cursor-pointer"
+                            >
+                              👁️ 9s (&lt;10s)
+                            </button>
+                            <button
+                              onClick={() => {
+                                easterEggTimeLeftRef.current = 1;
+                                setEasterEggTimeLeft(1);
+                                showFeedback("💥 Ustawiono 1s do wybuchu!", "hazard");
+                              }}
+                              className="bg-lime-600/30 hover:bg-lime-600/50 text-lime-200 py-1 rounded text-[9px] font-bold transition-colors cursor-pointer"
+                            >
+                              💥 1s Wybuch
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                    );
+                  })()}
+
+                  {gameMode === 'valentine' && gameState === 'playing' && (() => {
+                    const alivePairs = valentinePairs.filter(p => p.alive);
+                    const firstPair = alivePairs[0];
+                    const activePartner = firstPair ? (teamRound % 2 === 1 ? firstPair.player1 : firstPair.player2) : null;
+                    const restingPartner = firstPair ? (teamRound % 2 === 1 ? firstPair.player2 : firstPair.player1) : null;
+                    const firstBachelor = valentineBachelors[0];
+                    return (
+                      <div className="pt-1 border-t border-white/5 space-y-1.5">
+                        <div className="flex justify-between items-center text-[8px] font-mono text-rose-200/80">
+                          <span>R:{teamRound} ({teamRound % 2 === 1 ? 'P1' : 'P2'})</span>
+                          <span>Par: {alivePairs.length} • Kaw.: {valentineBachelors.length} {valentineAmor ? `• 🏹${valentineAmor.arrows}` : ''}</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            onClick={() => {
+                              if (!activePartner) {
+                                showFeedback("Brak aktywnej pary!", "error");
+                                return;
+                              }
+                              const custom = devCustomGuessWord.trim();
+                              const unplayed = possibleAnswers.filter(w => !foundWords.some(fw => fw.word === w));
+                              const word = custom || unplayed[0];
+                              if (!word) {
+                                showFeedback("Brak wolnych haseł!", "hazard");
+                                return;
+                              }
+                              processIncomingChatMessage(activePartner, word, { color: '#fb7185' });
+                              if (custom) setDevCustomGuessWord("");
+                            }}
+                            className="bg-rose-600/30 hover:bg-rose-600/50 text-rose-200 py-1 rounded text-[9px] font-bold transition-colors cursor-pointer truncate px-1"
+                            title={activePartner || undefined}
+                          >
+                            💓 Aktywny ({activePartner || '-'})
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (!restingPartner) {
+                                showFeedback("Brak nieaktywnego partnera!", "error");
+                                return;
+                              }
+                              const custom = devCustomGuessWord.trim();
+                              const unplayed = possibleAnswers.filter(w => !foundWords.some(fw => fw.word === w));
+                              const word = custom || unplayed[0] || 'TEST';
+                              processIncomingChatMessage(restingPartner, word, { color: '#9ca3af' });
+                              if (custom) setDevCustomGuessWord("");
+                            }}
+                            className="bg-white/10 hover:bg-white/20 text-white/75 py-1 rounded text-[9px] font-bold transition-colors cursor-pointer truncate px-1"
+                            title={restingPartner || undefined}
+                          >
+                            🚫 Nieaktywny ({restingPartner || '-'})
+                          </button>
+                        </div>
+                        {valentineAmor && (
+                          <div className="grid grid-cols-2 gap-1">
+                            <button
+                              onClick={() => {
+                                const custom = devCustomGuessWord.trim();
+                                const unplayed = possibleAnswers.filter(
+                                  w => !foundWords.some(fw => fw.word === w) && !valentineAmorWords.includes(w)
+                                );
+                                const word = custom || unplayed[0];
+                                if (!word) {
+                                  showFeedback("Brak wolnych haseł dla Amora!", "hazard");
+                                  return;
+                                }
+                                processIncomingChatMessage(valentineAmor.username, word, { color: '#f472b6' });
+                                if (custom) setDevCustomGuessWord("");
+                              }}
+                              className="bg-pink-600/30 hover:bg-pink-600/50 text-pink-200 py-1 rounded text-[9px] font-bold transition-colors cursor-pointer truncate px-1"
+                              title={`Amor (${valentineAmor.chargeWords}/2)`}
+                            >
+                              💘 Amor ({valentineAmor.chargeWords}/2)
+                            </button>
+                            <button
+                              onClick={() => {
+                                processIncomingChatMessage(valentineAmor.username, '!arrow', { color: '#fde68a' });
+                              }}
+                              className="bg-amber-500/30 hover:bg-amber-500/50 text-amber-100 py-1 rounded text-[9px] font-bold transition-colors cursor-pointer truncate px-1"
+                            >
+                              🏹 !arrow ({valentineAmor.arrows})
+                            </button>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            onClick={() => {
+                              if (!firstBachelor) {
+                                showFeedback("Brak Kawalera w tym meczu!", "hazard");
+                                return;
+                              }
+                              const custom = devCustomGuessWord.trim();
+                              const unplayed = possibleAnswers.filter(w => !foundWords.some(fw => fw.word === w));
+                              const word = custom || unplayed[0];
+                              if (!word) {
+                                showFeedback("Brak wolnych haseł!", "hazard");
+                                return;
+                              }
+                              processIncomingChatMessage(firstBachelor.username, word, { color: '#fde68a' });
+                              if (custom) setDevCustomGuessWord("");
+                            }}
+                            className="bg-amber-600/25 hover:bg-amber-600/45 text-amber-200 py-1 rounded text-[9px] font-bold transition-colors cursor-pointer truncate px-1"
+                          >
+                            🏹 Kawaler ({firstBachelor?.username || '-'})
+                          </button>
+                          <button
+                            onClick={() => processRoundResults(true)}
+                            className="bg-red-600/30 hover:bg-red-600/50 text-red-200 py-1 rounded text-[9px] font-bold transition-colors cursor-pointer"
+                          >
+                            💔 Koniec Rundy (-20%)
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {isHolidayActive && (
                     <div className="grid grid-cols-3 gap-1">
@@ -4894,8 +7191,68 @@ export default function App() {
                     </div>
                   )}
 
+                  {isEasterActive && (
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        onClick={() => setEasterBreezeMode(prev => !prev)}
+                        className={`py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors border cursor-pointer ${
+                          easterBreezeMode
+                            ? 'bg-pink-500/25 text-pink-200 border-pink-400/40'
+                            : 'bg-white/5 hover:bg-white/10 text-white/60 border-white/10'
+                        }`}
+                      >
+                        🌸 Wiatr
+                      </button>
+                      <button
+                        onClick={() => triggerEasterBunny(6400)}
+                        className="bg-amber-500/25 hover:bg-amber-500/40 text-amber-200 py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors border border-amber-300/30 cursor-pointer"
+                      >
+                        🐰 Zając Hop
+                      </button>
+                      <button
+                        onClick={() => setEasterBasketStage(prev => (prev >= 10 ? 0 : prev + 1))}
+                        className="bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors border border-emerald-400/30 cursor-pointer"
+                      >
+                        🧺 Koszyk ({easterBasketStage}/10)
+                      </button>
+                    </div>
+                  )}
+
+                  {isValentineActive && (
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        onClick={() => setValentineBreezeMode(prev => !prev)}
+                        className={`py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors border cursor-pointer ${
+                          valentineBreezeMode
+                            ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
+                            : 'bg-white/5 hover:bg-white/10 text-white/60 border-white/10'
+                        }`}
+                      >
+                        🌹 Poryw Róż
+                      </button>
+                      <button
+                        onClick={() => {
+                          triggerValentineCupid(4800);
+                          triggerConfetti();
+                        }}
+                        className="bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 py-1.5 rounded-lg text-[9px] font-black uppercase transition-colors border border-rose-400/35 cursor-pointer"
+                      >
+                        💘 Test Amora
+                      </button>
+                    </div>
+                  )}
+
                   <button
-                    onClick={() => setDevForceHolidayTheme(prev => !prev)}
+                    onClick={() => {
+                      setDevForceHolidayTheme(prev => {
+                        const next = !prev;
+                        if (next) {
+                          setDevForceEasterTheme(false);
+                          setDevForceValentineTheme(false);
+                        }
+                        return next;
+                      });
+                    }}
                     className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all border cursor-pointer ${
                       devForceHolidayTheme
                         ? 'bg-emerald-600/30 hover:bg-emerald-600/40 text-yellow-300 border-yellow-400/50'
@@ -4907,8 +7264,62 @@ export default function App() {
                       <Snowflake className="w-3.5 h-3.5 text-yellow-300" />
                       Świąteczny (Dev)
                     </span>
-                    <span className={`px-1.5 py-0.5 rounded text-[8px] font-mono ${devForceHolidayTheme ? 'bg-yellow-400 text-black' : 'bg-white/15 text-white/60'}`}>
-                      {devForceHolidayTheme ? 'WŁ' : isHolidayDate ? 'AUTO' : 'WYŁ'}
+                    <span className={`px-1.5 py-0.5 rounded text-[8px] font-mono ${devForceHolidayTheme ? 'bg-yellow-400 text-black' : isHolidayActive ? 'bg-emerald-500/30 text-emerald-200' : 'bg-white/15 text-white/60'}`}>
+                      {devForceHolidayTheme ? 'WŁ' : isHolidayDate && !isEasterActive && !isValentineActive ? 'AUTO' : 'WYŁ'}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setDevForceEasterTheme(prev => {
+                        const next = !prev;
+                        if (next) {
+                          setDevForceHolidayTheme(false);
+                          setDevForceValentineTheme(false);
+                        }
+                        return next;
+                      });
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all border cursor-pointer ${
+                      devForceEasterTheme
+                        ? 'bg-violet-600/35 hover:bg-violet-600/45 text-amber-200 border-amber-300/55'
+                        : 'bg-white/5 hover:bg-white/10 text-white/70 border-white/10'
+                    }`}
+                    title="Włącz lub wyłącz motyw wielkanocny poza oknem (2 tyg. przed – 1 tydz. po Wielkanocy)"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <EasterEggBadge className="w-3.5 h-3.5" />
+                      Wielkanocny (Dev)
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded text-[8px] font-mono ${devForceEasterTheme ? 'bg-amber-300 text-black' : isEasterDate && !isHolidayActive && !isValentineActive ? 'bg-violet-500/35 text-violet-200' : 'bg-white/15 text-white/60'}`}>
+                      {devForceEasterTheme ? 'WŁ' : isEasterDate && !isHolidayActive && !isValentineActive ? 'AUTO' : 'WYŁ'}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setDevForceValentineTheme(prev => {
+                        const next = !prev;
+                        if (next) {
+                          setDevForceHolidayTheme(false);
+                          setDevForceEasterTheme(false);
+                        }
+                        return next;
+                      });
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all border cursor-pointer ${
+                      devForceValentineTheme
+                        ? 'bg-rose-600/35 hover:bg-rose-600/45 text-rose-200 border-rose-400/60'
+                        : 'bg-white/5 hover:bg-white/10 text-white/70 border-white/10'
+                    }`}
+                    title="Włącz lub wyłącz edycję walentynkową (10–17 lutego) do podglądu designu"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <ValentineHeartBadge className="w-3.5 h-3.5" />
+                      Walentynkowy (Dev)
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded text-[8px] font-mono ${devForceValentineTheme ? 'bg-rose-400 text-black' : isValentineDate && !isHolidayActive && !isEasterActive ? 'bg-rose-500/35 text-rose-200' : 'bg-white/15 text-white/60'}`}>
+                      {devForceValentineTheme ? 'WŁ' : isValentineDate && !isHolidayActive && !isEasterActive ? 'AUTO' : 'WYŁ'}
                     </span>
                   </button>
 
@@ -4942,207 +7353,582 @@ export default function App() {
             <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-red-600/15 rounded-full blur-3xl animate-pulse delay-700 pointer-events-none" />
             <div className="absolute top-16 left-1/2 -translate-x-1/2 w-80 h-40 bg-yellow-400/10 rounded-full blur-3xl pointer-events-none" />
           </>
+        ) : isEasterActive ? (
+          <>
+            <div className="absolute top-1/4 left-1/4 w-72 h-72 bg-violet-500/18 rounded-full blur-3xl animate-pulse pointer-events-none" />
+            <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-pink-400/12 rounded-full blur-3xl animate-pulse delay-700 pointer-events-none" />
+            <div className="absolute top-16 left-1/2 -translate-x-1/2 w-80 h-40 bg-amber-300/15 rounded-full blur-3xl pointer-events-none" />
+          </>
+        ) : isValentineActive ? (
+          <>
+            <div className="absolute top-1/4 left-1/4 w-72 h-72 bg-rose-600/20 rounded-full blur-3xl animate-pulse pointer-events-none" />
+            <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-pink-600/15 rounded-full blur-3xl animate-pulse delay-700 pointer-events-none" />
+            <div className="absolute top-16 left-1/2 -translate-x-1/2 w-80 h-40 bg-amber-300/12 rounded-full blur-3xl pointer-events-none" />
+          </>
         ) : (
           <>
             <div className="absolute top-1/4 left-1/4 w-64 h-64 bg-accent-red/5 rounded-full blur-3xl animate-pulse" />
             <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-purple-500/5 rounded-full blur-3xl animate-pulse delay-700" />
           </>
         )}
-        {gameMode === 'teams' && (
+        {lobbyView === 'mode' && gameMode === 'teams' && (
           <>
             <div className="absolute top-1/3 left-10 w-80 h-80 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
             <div className="absolute top-1/3 right-10 w-80 h-80 bg-red-600/10 rounded-full blur-3xl pointer-events-none" />
           </>
         )}
-        {gameMode === 'holiday' && (
+        {lobbyView === 'mode' && gameMode === 'holiday' && (
           <>
             <div className="absolute top-1/3 left-10 w-80 h-80 bg-red-600/15 rounded-full blur-3xl pointer-events-none" />
             <div className="absolute top-1/3 right-10 w-80 h-80 bg-emerald-600/15 rounded-full blur-3xl pointer-events-none" />
           </>
         )}
+        {lobbyView === 'mode' && gameMode === 'valentine' && (
+          <>
+            <div className="absolute top-1/3 left-10 w-80 h-80 bg-rose-600/18 rounded-full blur-3xl pointer-events-none" />
+            <div className="absolute top-1/3 right-10 w-80 h-80 bg-amber-400/12 rounded-full blur-3xl pointer-events-none" />
+          </>
+        )}
         
         {/* Settings Button Lobby */}
-        <div className="absolute top-8 right-8 z-20">
+        <div className="absolute top-6 right-6 md:top-8 md:right-8 z-20">
           <button 
             onClick={() => setShowSettings(true)}
-            className={`p-4 border rounded-2xl transition-all active:scale-90 group shadow-xl ${
+            title="Ustawienia"
+            className={`p-3.5 border rounded-2xl transition-all active:scale-90 group shadow-xl cursor-pointer ${
               isHolidayActive
                 ? 'bg-[#0C2217]/95 border-yellow-500/40 hover:bg-emerald-950'
-                : 'bg-bg-card border-border-color hover:bg-neutral-800'
+                : isEasterActive
+                  ? 'bg-[#1A152B]/95 border-amber-300/45 hover:bg-[#241D3B]'
+                  : isValentineActive
+                    ? 'bg-[#220B17]/95 border-rose-400/45 hover:bg-[#331022]'
+                    : 'bg-bg-card border-border-color hover:bg-neutral-800'
             }`}
           >
-            <Settings className={`w-6 h-6 group-hover:rotate-90 transition-transform duration-500 ${isHolidayActive ? 'text-yellow-400' : 'text-text-secondary'}`} />
+            <Settings className={`w-5 h-5 group-hover:rotate-90 transition-transform duration-500 ${isHolidayActive ? 'text-yellow-400' : isEasterActive ? 'text-amber-300' : isValentineActive ? 'text-rose-300' : 'text-text-secondary'}`} />
           </button>
         </div>
 
-        <motion.div 
-          initial={{ opacity: 0, y: 30 }}
-          animate={{ opacity: 1, y: 0 }}
-          className={`z-10 flex flex-col items-center w-full text-center transition-all duration-300 ${gameMode === 'teams' || gameMode === 'holiday' ? 'max-w-4xl' : 'max-w-md'}`}
-        >
-          {/* Logo Section */}
-          <div className="mb-2 relative group">
-            <motion.img 
-              initial={{ scale: 0.8, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              src={logoImg} 
-              alt="Logo" 
-              className={`w-48 h-48 md:w-56 md:h-56 object-contain transition-all duration-500 group-hover:scale-105 ${
-                isHolidayActive
-                  ? 'drop-shadow-[0_0_28px_rgba(250,204,21,0.35)]'
-                  : 'drop-shadow-[0_0_25px_rgba(230,57,70,0.4)]'
-              }`}
-              onError={(e) => {
-                e.currentTarget.style.display = 'none';
-              }}
-            />
-          </div>
-
-          <h1 className="text-4xl font-black tracking-tighter mb-1 italic">
-            TWITCH<span className={isHolidayActive ? 'text-red-500 drop-shadow-[0_0_12px_rgba(250,204,21,0.3)]' : 'text-accent-red'}>SŁÓWKA</span>
-          </h1>
-          {isHolidayActive && (
-            <div className="mb-2 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gradient-to-r from-red-700/80 via-emerald-800/80 to-red-700/80 border border-yellow-400/50 shadow-[0_0_15px_rgba(250,204,21,0.2)]">
-              <span className="text-[10px] font-black tracking-[0.2em] text-yellow-300 uppercase">
-                🎄 EDYCJA ŚWIĄTECZNA • 6 XII – 6 I
-              </span>
-            </div>
-          )}
-          <p className="text-text-secondary font-medium tracking-widest text-[10px] uppercase mb-6 opacity-70">
-            INTERAKTYWNA WYKREŚLANKA DLA TWOJEGO CZATU
-          </p>
-
-          {/* Mode Selector Tabs */}
-          <div className={`w-full grid ${isHolidayActive ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'} gap-2 p-1.5 bg-black/50 border border-white/10 rounded-2xl mb-6 shadow-2xl backdrop-blur-md`}>
-            <button
-              onClick={() => {
-                setGameMode('solo');
-                localStorage.setItem('gameMode', 'solo');
-              }}
-              className={`py-3.5 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all flex items-center justify-center gap-2.5 cursor-pointer ${
-                gameMode === 'solo'
-                  ? 'bg-accent-red text-white shadow-[0_0_20px_rgba(230,57,70,0.5)] scale-[1.02]'
-                  : 'text-text-secondary hover:text-white hover:bg-white/5'
-              }`}
+        <AnimatePresence mode="wait">
+          {lobbyView === 'home' ? (
+            <motion.div
+              key="lobby-home"
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.18 }}
+              className="z-10 flex flex-col items-center w-full max-w-4xl text-center"
             >
-              <Trophy className="w-4 h-4 shrink-0" />
-              KLASYCZNY (FFA)
-            </button>
-            <button
-              onClick={() => {
-                setGameMode('teams');
-                localStorage.setItem('gameMode', 'teams');
-              }}
-              className={`py-3.5 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all flex items-center justify-center gap-2.5 cursor-pointer ${
-                gameMode === 'teams'
-                  ? 'bg-gradient-to-r from-blue-600 via-purple-600 to-red-600 text-white shadow-[0_0_25px_rgba(59,130,246,0.5)] scale-[1.02]'
-                  : 'text-text-secondary hover:text-white hover:bg-white/5'
-              }`}
-            >
-              <Swords className="w-4 h-4 text-yellow-300 shrink-0" />
-              DRUŻYNÓWKA (LINA)
-            </button>
-            {isHolidayActive && (
-              <button
-                onClick={() => {
-                  setGameMode('holiday');
-                  localStorage.setItem('gameMode', 'holiday');
-                }}
-                className={`py-3.5 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all flex items-center justify-center gap-2.5 cursor-pointer ${
-                  gameMode === 'holiday'
-                    ? 'bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 text-white shadow-[0_0_25px_rgba(250,204,21,0.5)] scale-[1.02]'
-                    : 'text-yellow-300/80 hover:text-white hover:bg-emerald-950/60'
-                }`}
-              >
-                <Gift className="w-4 h-4 text-yellow-200 shrink-0" />
-                🎄 DZIECI vs GRINCH
-              </button>
-            )}
-          </div>
-
-          {/* Twitch Connection Card (Shared) */}
-          <div className="w-full bg-bg-card border border-border-color rounded-2xl p-6 shadow-2xl mb-6 text-left">
-            <label className="text-[10px] font-black tracking-widest text-text-secondary uppercase ml-1 mb-2 block">
-              TWÓJ KANAŁ TWITCH
-            </label>
-            <div className="flex gap-2">
-              <div className="flex-1 bg-bg-main border border-border-color rounded-xl px-4 py-3 flex items-center gap-3 focus-within:border-purple-500/50 transition-all">
-                <FaTwitch className="w-4 h-4 text-text-secondary" />
-                <input 
-                  type="text" 
-                  placeholder="NAZWA KANAŁU..."
-                  value={inputValue}
-                  onChange={(e) => setInputValue(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && handleConnect()}
-                  className="bg-transparent w-full outline-none text-sm font-bold placeholder:text-neutral-700 uppercase"
+              {/* Brand Header */}
+              <div className="mb-1 relative group">
+                <motion.img 
+                  initial={{ scale: 0.9, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  src={logoImg} 
+                  alt="Twitch Słówka Logo" 
+                  className={`w-32 h-32 md:w-40 md:h-40 object-contain transition-transform duration-300 group-hover:scale-105 ${
+                    isHolidayActive
+                      ? 'drop-shadow-[0_0_28px_rgba(250,204,21,0.35)]'
+                      : isEasterActive
+                        ? 'drop-shadow-[0_0_30px_rgba(192,132,252,0.45)]'
+                        : isValentineActive
+                          ? 'drop-shadow-[0_0_32px_rgba(244,63,94,0.5)]'
+                          : 'drop-shadow-[0_0_25px_rgba(230,57,70,0.4)]'
+                  }`}
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
                 />
               </div>
-              <button 
-                onClick={handleConnect}
-                className="bg-purple-600 hover:bg-purple-700 text-white font-black px-5 rounded-xl text-[11px] tracking-widest uppercase transition-all shadow-lg active:scale-95"
-              >
-                POŁĄCZ
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between p-3 rounded-xl bg-bg-main border border-border-color mt-3">
-              <span className="text-[10px] font-black tracking-widest text-text-secondary uppercase">STATUS BOT'A:</span>
-              <span className={`text-[10px] font-black tracking-widest uppercase flex items-center gap-1.5 ${isConnected ? 'text-green-500' : 'text-accent-red'}`}>
-                <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
-                {status}
-              </span>
-            </div>
-          </div>
+              <h1 className="text-4xl md:text-5xl font-black tracking-tighter mb-1 italic">
+                TWITCH<span className={
+                  isHolidayActive
+                    ? 'text-red-500 drop-shadow-[0_0_12px_rgba(250,204,21,0.3)]'
+                    : isEasterActive
+                      ? 'text-amber-300 drop-shadow-[0_0_14px_rgba(192,132,252,0.5)]'
+                      : isValentineActive
+                        ? 'text-rose-400 drop-shadow-[0_0_14px_rgba(244,63,94,0.55)]'
+                        : 'text-accent-red'
+                }>SŁÓWKA</span>
+              </h1>
+              <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold tracking-widest text-text-secondary uppercase mb-6 opacity-85">
+                <span>INTERAKTYWNA WYKREŚLANKA DLA TWOJEGO CZATU</span>
+                {isHolidayActive && (
+                  <>
+                    <span aria-hidden="true" className="text-yellow-400">·</span>
+                    <span className="text-yellow-300 font-black">🎄 EDYCJA ŚWIĄTECZNA (6 XII – 6 I)</span>
+                  </>
+                )}
+                {isEasterActive && (
+                  <>
+                    <span aria-hidden="true" className="text-amber-300">·</span>
+                    <span className="inline-flex items-center gap-1.5 text-amber-200 font-black">
+                      <EasterEggBadge className="w-4 h-4 inline-block" />
+                      EDYCJA WIELKANOCNA
+                      <PixelEasterBunny className="w-5 h-5 inline-block" />
+                    </span>
+                  </>
+                )}
+                {isValentineActive && (
+                  <>
+                    <span aria-hidden="true" className="text-rose-400">·</span>
+                    <span className="inline-flex items-center gap-1.5 text-rose-200 font-black">
+                      <ValentineHeartBadge className="w-4 h-4 inline-block" />
+                      EDYCJA WALENTYNKOWA (10–17 II)
+                    </span>
+                  </>
+                )}
+              </div>
 
-          {/* SOLO MODE CONTENT */}
-          {gameMode === 'solo' && (
-            <div className="w-full bg-bg-card border border-border-color rounded-2xl p-6 shadow-2xl">
-              <div className="flex flex-col gap-4">
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    disabled={!isConnected}
-                    onClick={startGame}
-                    className={`w-full py-4 rounded-xl font-black text-xs tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95
-                      ${isConnected 
-                        ? 'bg-accent-red hover:bg-red-700 text-white shadow-[0_0_20px_rgba(230,57,70,0.4)]' 
-                        : 'bg-neutral-800 text-neutral-600 cursor-not-allowed opacity-50'
-                      }
-                    `}
+              {/* Twitch Connection Card */}
+              <div className="w-full max-w-2xl bg-bg-card border border-border-color rounded-2xl p-5 md:p-6 shadow-2xl mb-6 text-left">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <label className="text-[10px] font-black tracking-widest text-text-secondary uppercase">
+                    POŁĄCZ KONTO TWITCH
+                  </label>
+                  <span className={`text-[10px] font-black tracking-widest uppercase flex items-center gap-1.5 ${isConnected ? 'text-green-500' : 'text-accent-red'}`}>
+                    <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
+                    {status}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <div className="flex-1 bg-bg-main border border-border-color rounded-xl px-4 py-3 flex items-center gap-3 focus-within:border-purple-500/50 transition-all">
+                    <FaTwitch className="w-4 h-4 text-text-secondary shrink-0" />
+                    <input 
+                      type="text" 
+                      placeholder="NAZWA KANAŁU..."
+                      value={inputValue}
+                      onChange={(e) => setInputValue(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && handleConnect()}
+                      className="bg-transparent w-full outline-none text-sm font-bold placeholder:text-neutral-700 uppercase"
+                    />
+                  </div>
+                  <button 
+                    onClick={handleConnect}
+                    className="bg-purple-600 hover:bg-purple-700 text-white font-black px-6 rounded-xl text-[11px] tracking-widest uppercase transition-all shadow-lg active:scale-95 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    START GRY
-                  </button>
-                  <button
-                    onClick={() => setGameState('stats')}
-                    className="w-full py-4 rounded-xl font-black text-xs tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95 bg-neutral-800 text-white hover:bg-neutral-700 border border-neutral-700"
-                  >
-                    STATYSTYKI
+                    POŁĄCZ
                   </button>
                 </div>
-                
-                <button
-                  onClick={() => {
-                    setHelpTab('solo');
-                    setShowHelp(true);
-                  }}
-                  className="w-full mt-2 py-3 rounded-xl font-black text-[10px] tracking-[0.3em] uppercase transition-all bg-white/5 text-text-secondary hover:bg-white/10 border border-white/5 flex items-center justify-center gap-2 group cursor-pointer"
-                >
-                  <Info className="w-3.5 h-3.5 group-hover:text-cyan-400 transition-colors" />
-                  INSTRUKCJA GRY
-                </button>
+              </div>
 
+              {/* Floating Seasonal Edition Teasers / Previews in Bottom-Right Corner */}
+              {lobbyView === 'home' && (isHolidaySoon || isValentineSoon || isEasterSoon) && (
+                <div className="fixed bottom-6 right-6 z-40 max-w-xs bg-bg-card/95 border border-border-color rounded-2xl p-4 shadow-2xl backdrop-blur-md flex flex-col gap-3 text-left">
+                  {isHolidaySoon && (
+                    <>
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-yellow-500/20 border border-yellow-400/50 flex items-center justify-center shrink-0">
+                          <Gift className="w-5 h-5 text-yellow-300 animate-bounce" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[9px] font-black tracking-widest text-yellow-400 uppercase block">ZAPOWIEDŹ ŚWIĄTECZNA</span>
+                          <h4 className="text-xs font-black text-white truncate">Dzieci vs Grinch · 6 XII</h4>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => setDevForceHolidayTheme(true)}
+                        className="w-full py-2 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-black font-black text-[10px] tracking-wider uppercase transition-all shadow-md active:scale-95 cursor-pointer"
+                      >
+                        Podgląd Edycji (Dev)
+                      </button>
+                    </>
+                  )}
+                  {isValentineSoon && (
+                    <>
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-300/50 flex items-center justify-center shrink-0">
+                          <ValentineHeartBadge className="w-5 h-5 animate-pulse" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[9px] font-black tracking-widest text-rose-300 uppercase block">ZAPOWIEDŹ WALENTYNKOWA</span>
+                          <h4 className="text-xs font-black text-white truncate">Walentynkowe Duety · 10 II</h4>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => setDevForceValentineTheme(true)}
+                        className="w-full py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-black text-[10px] tracking-wider uppercase transition-all shadow-md active:scale-95 cursor-pointer"
+                      >
+                        Podgląd Edycji (Dev)
+                      </button>
+                    </>
+                  )}
+                  {isEasterSoon && (
+                    <>
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-violet-500/20 border border-amber-300/50 flex items-center justify-center shrink-0">
+                          <EasterEggBadge className="w-5 h-5 animate-pulse" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[9px] font-black tracking-widest text-amber-300 uppercase block">ZAPOWIEDŹ WIELKANOCNA</span>
+                          <h4 className="text-xs font-black text-white truncate">Jajko Niespodzianka</h4>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => setDevForceEasterTheme(true)}
+                        className="w-full py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-[10px] tracking-wider uppercase transition-all shadow-md active:scale-95 cursor-pointer"
+                      >
+                        Podgląd Edycji (Dev)
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Mode Selection Rectangular Tiles Grid */}
+              <div className="w-full mb-6">
+                <div className="flex items-center justify-between px-1 mb-3">
+                  <span className="text-[10px] font-black tracking-[0.25em] text-text-secondary uppercase">
+                    WYBIERZ TRYB GRY
+                  </span>
+                  <span className="text-[10px] font-bold text-white/40 hidden sm:inline">
+                    Najedź na kafelek, aby zobaczyć opis · Kliknij, aby skonfigurować
+                  </span>
+                </div>
+
+                <div className={`grid gap-4 ${(isHolidayActive || isEasterActive || isValentineActive) ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 md:grid-cols-3'}`}>
+                  {[
+                    {
+                      id: 'solo' as GameMode,
+                      title: 'Klasyczny (FFA)',
+                      meta: 'Tryb podstawowy · 70% liter',
+                      hoverDesc: 'Wszyscy zgadują wspólnie na czacie. Pola specjalne, bonusy, mrok i pułapki podkręcają walkę o rekord rund!',
+                      icon: Trophy,
+                      accentBorder: 'border-white/10 hover:border-accent-red/70',
+                      accentGlow: 'hover:shadow-[0_12px_32px_rgba(230,57,70,0.22)]',
+                      iconBox: 'bg-accent-red/15 border-accent-red/40 text-accent-red',
+                      titleClass: 'text-white group-hover:text-red-300',
+                      metaClass: 'text-white/50',
+                      barAccent: 'from-accent-red/80 via-red-500/40 to-transparent'
+                    },
+                    {
+                      id: 'hardcore' as GameMode,
+                      title: 'Hardcore',
+                      meta: 'Ukryta plansza · 50% słówek',
+                      hoverDesc: 'Zero bonusów, kar i odkrywania liter pod koniec rundy. Liczba haseł i długości słów są ukryte aż do odgadnięcia!',
+                      icon: Skull,
+                      accentBorder: 'border-orange-500/20 hover:border-orange-400/80',
+                      accentGlow: 'hover:shadow-[0_12px_32px_rgba(234,88,12,0.25)]',
+                      iconBox: 'bg-orange-500/15 border-orange-500/40 text-orange-400',
+                      titleClass: 'text-white group-hover:text-orange-300',
+                      metaClass: 'text-orange-200/55',
+                      barAccent: 'from-orange-500/80 via-red-600/40 to-transparent'
+                    },
+                    {
+                      id: 'teams' as GameMode,
+                      title: 'Drużynówka (Lina)',
+                      meta: 'Niebiescy vs Czerwoni · !join',
+                      hoverDesc: 'Dwie drużyny przeciągają linę do 100 PKT K.O. Dołączanie przez !join z modyfikatorami Adrenaliny i Combo.',
+                      icon: Swords,
+                      accentBorder: 'border-purple-500/20 hover:border-purple-400/80',
+                      accentGlow: 'hover:shadow-[0_12px_32px_rgba(147,51,234,0.25)]',
+                      iconBox: 'bg-gradient-to-br from-blue-500/20 to-red-500/20 border-purple-400/40 text-yellow-300',
+                      titleClass: 'text-white group-hover:text-purple-200',
+                      metaClass: 'text-purple-200/55',
+                      barAccent: 'from-blue-500/80 via-purple-500/50 to-red-500/60'
+                    },
+                    ...(isHolidayActive
+                      ? [{
+                          id: 'holiday' as GameMode,
+                          title: 'Dzieci vs Grinch',
+                          meta: `Edycja świąteczna · ${HOLIDAY_PRESENT_TARGET} prezentów`,
+                          hoverDesc: `Świąteczny wyścig o ${HOLIDAY_PRESENT_TARGET} Prezentów! Dwie niezależne liny od Mikołaja, śnieżki !snow i zdradziecki Węgiel.`,
+                          icon: Gift,
+                          accentBorder: 'border-yellow-500/30 hover:border-yellow-400/90',
+                          accentGlow: 'hover:shadow-[0_12px_32px_rgba(250,204,21,0.25)]',
+                          iconBox: 'bg-gradient-to-br from-red-600/25 to-emerald-600/25 border-yellow-400/50 text-yellow-300',
+                          titleClass: 'text-yellow-100 group-hover:text-yellow-300',
+                          metaClass: 'text-emerald-200/65',
+                          barAccent: 'from-red-500/80 via-yellow-400/60 to-emerald-500/80'
+                        }]
+                      : []),
+                    ...(isEasterActive
+                      ? [{
+                          id: 'easter' as GameMode,
+                          title: 'Jajko Niespodzianka',
+                          meta: 'Edycja wielkanocna · !join & !cel',
+                          hoverDesc: 'Survival FFA! Znajdź ukryte jajko, wskaż ofiarę (!cel), podawaj tykającą 45s bombę (+10s) i nie zgiń w smrodzie zgniłego jaja!',
+                          icon: EasterEggBadge,
+                          accentBorder: 'border-violet-400/35 hover:border-amber-300/90',
+                          accentGlow: 'hover:shadow-[0_12px_32px_rgba(192,132,252,0.28)]',
+                          iconBox: 'bg-gradient-to-br from-violet-600/30 to-amber-500/25 border-amber-300/50 text-amber-200',
+                          titleClass: 'text-amber-100 group-hover:text-amber-300',
+                          metaClass: 'text-violet-200/70',
+                          barAccent: 'from-violet-500/85 via-pink-400/65 to-amber-300/85'
+                        }]
+                      : []),
+                    ...(isValentineActive
+                      ? [{
+                          id: 'valentine' as GameMode,
+                          title: 'Walentynkowe Duety',
+                          meta: 'Edycja walentynkowa · !join, !leave & !arrow',
+                          hoverDesc: 'Bicie Serc & Amor! Nieparzysty gracz to Amor (2 słowa = !arrow). Pole Amora (+5% pulsu) zgadują tylko pary!',
+                          icon: ValentineHeartBadge,
+                          accentBorder: 'border-rose-400/40 hover:border-rose-300/95',
+                          accentGlow: 'hover:shadow-[0_12px_32px_rgba(244,63,94,0.3)]',
+                          iconBox: 'bg-gradient-to-br from-rose-600/35 to-amber-500/25 border-rose-300/55 text-rose-200',
+                          titleClass: 'text-rose-100 group-hover:text-rose-200',
+                          metaClass: 'text-rose-200/70',
+                          barAccent: 'from-rose-500/90 via-pink-400/75 to-amber-200/85'
+                        }]
+                      : [])
+                  ].map((mode) => {
+                    const ModeIcon = mode.icon;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => {
+                          setGameMode(mode.id);
+                          localStorage.setItem('gameMode', mode.id);
+                          setLobbyView('mode');
+                        }}
+                        className={`relative overflow-hidden text-left min-h-[158px] p-5 rounded-2xl border bg-bg-card/95 backdrop-blur-md transition-all duration-200 group cursor-pointer flex flex-col justify-between shadow-xl active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${mode.accentBorder} ${mode.accentGlow}`}
+                      >
+                        {/* Top subtle color edge */}
+                        <div className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r opacity-60 group-hover:opacity-100 transition-opacity ${mode.barAccent}`} />
+
+                        {/* Header: Logo + Name + Arrow */}
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-3.5 min-w-0">
+                            <div className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 shadow-lg ${mode.iconBox}`}>
+                              <ModeIcon className="w-6 h-6" />
+                            </div>
+                            <div className="min-w-0">
+                              <h2 className={`text-base font-black tracking-tight uppercase truncate transition-colors ${mode.titleClass}`}>
+                                {mode.title}
+                              </h2>
+                              <p className={`text-[11px] font-bold truncate mt-0.5 ${mode.metaClass}`}>
+                                {mode.meta}
+                              </p>
+                            </div>
+                          </div>
+                          <ArrowRight className="w-4 h-4 text-white/35 group-hover:text-white group-hover:translate-x-1 transition-all shrink-0 mt-1" />
+                        </div>
+
+                        {/* Fixed-height bottom slot: Prompt at rest -> Mini Description on hover */}
+                        <div className="relative h-14 mt-3 flex items-end">
+                          {/* Default quiet cue (hidden on mobile where hover doesn't apply; fades out on desktop hover) */}
+                          <div className="hidden md:flex items-center justify-between w-full text-[11px] font-bold text-white/45 transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0">
+                            <span>Otwórz panel opcji trybu</span>
+                            <span className="text-white/30">Wejdź →</span>
+                          </div>
+
+                          {/* Mini description revealed smoothly on hover/focus (always visible on mobile) */}
+                          <p className="md:absolute md:inset-0 flex items-center text-[11px] leading-snug font-medium text-white/85 md:opacity-0 md:translate-y-1 md:group-hover:opacity-100 md:group-hover:translate-y-0 md:group-focus-visible:opacity-100 md:group-focus-visible:translate-y-0 transition-all duration-200">
+                            {mode.hoverDesc}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Bottom Global Hub Actions */}
+              <div className="w-full max-w-2xl grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  onClick={() => setGameState('stats')}
+                  className="py-3.5 px-5 rounded-xl font-black text-xs tracking-[0.2em] uppercase transition-all bg-bg-card hover:bg-neutral-800 border border-border-color text-white flex items-center justify-center gap-2.5 shadow-xl active:scale-95 cursor-pointer"
+                >
+                  <Trophy className="w-4 h-4 text-accent-red shrink-0" />
+                  <span>STATYSTYKI</span>
+                </button>
                 <button
                   onClick={() => setShowChangelog(true)}
-                  className="w-full py-3 rounded-xl font-black text-[10px] tracking-[0.3em] uppercase transition-all bg-white/5 text-text-secondary hover:bg-white/10 border border-white/5 flex items-center justify-center gap-2 group"
+                  className="py-3.5 px-5 rounded-xl font-black text-xs tracking-[0.2em] uppercase transition-all bg-white/5 hover:bg-white/10 border border-white/10 text-text-secondary hover:text-white flex items-center justify-center gap-2.5 shadow-xl active:scale-95 cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5 group-hover:text-yellow-400 transition-colors" />
-                  CO NOWEGO (PATCH NOTES)
+                  <Sparkles className="w-4 h-4 text-yellow-400 shrink-0" />
+                  <span>CO NOWEGO (PATCH NOTES)</span>
                 </button>
               </div>
-            </div>
-          )}
+            </motion.div>
+          ) : (
+            <motion.div
+              key={`lobby-mode-${gameMode}`}
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.18 }}
+              className={`z-10 flex flex-col items-center w-full text-center ${gameMode === 'teams' || gameMode === 'holiday' || gameMode === 'easter' || gameMode === 'valentine' ? 'max-w-4xl' : 'max-w-xl'}`}
+            >
+              {/* Mode Panel Top Bar */}
+              <div className="w-full bg-bg-card/90 border border-border-color rounded-2xl px-4 py-3.5 mb-6 shadow-xl backdrop-blur-md flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setLobbyView('home')}
+                  className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-black tracking-wider uppercase text-white/80 hover:text-white transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer active:scale-95"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>Menu główne</span>
+                </button>
 
-          {/* TEAM MODE CONTENT (DRUŻYNÓWKA) */}
-          {gameMode === 'teams' && (
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {gameMode === 'solo' && <Trophy className="w-5 h-5 text-accent-red shrink-0" />}
+                  {gameMode === 'hardcore' && <Skull className="w-5 h-5 text-orange-400 shrink-0" />}
+                  {gameMode === 'teams' && <Swords className="w-5 h-5 text-yellow-300 shrink-0" />}
+                  {gameMode === 'holiday' && <Gift className="w-5 h-5 text-yellow-300 shrink-0" />}
+                  {gameMode === 'easter' && <EasterEggBadge className="w-5 h-5 shrink-0" />}
+                  {gameMode === 'valentine' && <ValentineHeartBadge className="w-5 h-5 shrink-0" />}
+                  <span className="text-sm md:text-base font-black tracking-tight uppercase text-white truncate">
+                    {gameMode === 'solo'
+                      ? 'Klasyczny (FFA)'
+                      : gameMode === 'hardcore'
+                        ? 'Tryb Hardcore'
+                        : gameMode === 'teams'
+                          ? 'Drużynówka (Lina)'
+                          : gameMode === 'holiday'
+                            ? 'Dzieci vs Grinch'
+                            : gameMode === 'easter'
+                              ? 'Jajko Niespodzianka'
+                              : 'Walentynkowe Duety'}
+                  </span>
+                </div>
+
+                {isConnected ? (
+                  <button
+                    type="button"
+                    onClick={() => setLobbyView('home')}
+                    title="Zmień połączony kanał Twitch"
+                    className="px-3 py-1.5 rounded-xl bg-green-500/10 hover:bg-green-500/20 border border-green-500/30 text-[10px] font-black tracking-widest uppercase text-green-400 flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+                    <span>#{activeChannel}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setLobbyView('home')}
+                    className="px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-[10px] font-black tracking-widest uppercase text-red-300 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <FaTwitch className="w-3.5 h-3.5" />
+                    <span>Połącz Twitch</span>
+                  </button>
+                )}
+              </div>
+
+              {/* SOLO MODE CONTENT */}
+              {gameMode === 'solo' && (
+                <div className="w-full bg-bg-card border border-border-color rounded-2xl p-6 shadow-2xl space-y-5">
+                  <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-left space-y-2">
+                    <div className="flex items-center gap-2">
+                      <Trophy className="w-4 h-4 text-accent-red" />
+                      <span className="text-xs font-black tracking-widest text-white uppercase">
+                        TRYB KLASYCZNY (FFA) — ZASADY
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-text-secondary leading-relaxed">
+                      Cały czat gra wspólnie o rekord rund. Aby awansować do kolejnego poziomu, odkryjcie minimum <span className="text-white font-bold">70% liter</span> na planszy. Po drodze czekają pola specjalne (Złote Słowa, Zamrożenie czasu oraz pułapki!).
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        disabled={!isConnected}
+                        onClick={startGame}
+                        className={`w-full py-4 rounded-xl font-black text-xs tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95
+                          ${isConnected 
+                            ? 'bg-accent-red hover:bg-red-700 text-white shadow-[0_0_20px_rgba(230,57,70,0.4)] cursor-pointer' 
+                            : 'bg-neutral-800 text-neutral-600 cursor-not-allowed opacity-50'
+                          }
+                        `}
+                      >
+                        {isConnected ? 'START GRY' : 'POŁĄCZ TWITCH'}
+                      </button>
+                      <button
+                        onClick={() => setGameState('stats')}
+                        className="w-full py-4 rounded-xl font-black text-xs tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95 bg-neutral-800 text-white hover:bg-neutral-700 border border-neutral-700 cursor-pointer"
+                      >
+                        STATYSTYKI
+                      </button>
+                    </div>
+                    
+                    <button
+                      onClick={() => {
+                        setHelpTab('solo');
+                        setShowHelp(true);
+                      }}
+                      className="w-full py-3 rounded-xl font-black text-[10px] tracking-[0.3em] uppercase transition-all bg-white/5 text-text-secondary hover:bg-white/10 border border-white/5 flex items-center justify-center gap-2 group cursor-pointer"
+                    >
+                      <Info className="w-3.5 h-3.5 group-hover:text-cyan-400 transition-colors" />
+                      INSTRUKCJA GRY
+                    </button>
+
+                    <button
+                      onClick={() => setShowChangelog(true)}
+                      className="w-full py-3 rounded-xl font-black text-[10px] tracking-[0.3em] uppercase transition-all bg-white/5 text-text-secondary hover:bg-white/10 border border-white/5 flex items-center justify-center gap-2 group cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 group-hover:text-yellow-400 transition-colors" />
+                      CO NOWEGO (PATCH NOTES)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* HARDCORE MODE CONTENT */}
+              {gameMode === 'hardcore' && (
+                <div className="w-full bg-bg-card border border-orange-500/30 rounded-2xl p-6 shadow-2xl space-y-5">
+                  <div className="p-4 rounded-xl bg-gradient-to-r from-orange-950/50 via-red-950/40 to-black/50 border border-orange-500/25 text-left space-y-2">
+                    <div className="flex items-center gap-2">
+                      <Skull className="w-4 h-4 text-orange-400" />
+                      <span className="text-xs font-black tracking-widest text-orange-300 uppercase">
+                        TRYB HARDCORE — ZASADY PRZETRWANIA
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-text-secondary leading-relaxed">
+                      Brak bonusów, kar, automatycznych podpowiedzi i odkrywania liter pod koniec rundy. <span className="text-white font-bold">Nie widać liczby słów ani długości haseł</span> — aby przejść dalej, musicie odkryć <span className="text-orange-300 font-bold">połowę (50%) możliwych słówek</span>! Od 10. poziomu ukryta litera <span className="text-yellow-300 font-bold">(?)</span>, od 20. dodatkowo fałszywa litera.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        disabled={!isConnected}
+                        onClick={startGame}
+                        className={`w-full py-4 rounded-xl font-black text-xs tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2
+                          ${isConnected 
+                            ? 'bg-gradient-to-r from-orange-600 via-red-600 to-rose-700 hover:brightness-110 text-white shadow-[0_0_22px_rgba(234,88,12,0.45)] cursor-pointer' 
+                            : 'bg-neutral-800 text-neutral-600 cursor-not-allowed opacity-50'
+                          }
+                        `}
+                      >
+                        <Skull className="w-4 h-4" />
+                        {isConnected ? 'START HARDCORE' : 'POŁĄCZ TWITCH'}
+                      </button>
+                      <button
+                        onClick={() => setGameState('stats')}
+                        className="w-full py-4 rounded-xl font-black text-xs tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95 bg-neutral-800 text-white hover:bg-neutral-700 border border-neutral-700 cursor-pointer"
+                      >
+                        STATYSTYKI
+                      </button>
+                    </div>
+
+                    <button
+                      onClick={() => {
+                        setHelpTab('hardcore');
+                        setShowHelp(true);
+                      }}
+                      className="w-full py-3 rounded-xl font-black text-[10px] tracking-[0.3em] uppercase transition-all bg-white/5 text-text-secondary hover:bg-white/10 border border-white/5 flex items-center justify-center gap-2 group cursor-pointer"
+                    >
+                      <Info className="w-3.5 h-3.5 group-hover:text-orange-400 transition-colors" />
+                      INSTRUKCJA HARDCORE
+                    </button>
+
+                    <button
+                      onClick={() => setShowChangelog(true)}
+                      className="w-full py-3 rounded-xl font-black text-[10px] tracking-[0.3em] uppercase transition-all bg-white/5 text-text-secondary hover:bg-white/10 border border-white/5 flex items-center justify-center gap-2 group cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 group-hover:text-yellow-400 transition-colors" />
+                      CO NOWEGO (PATCH NOTES)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* TEAM MODE CONTENT (DRUŻYNÓWKA) */}
+              {gameMode === 'teams' && (
             <div className="w-full flex flex-col gap-6">
               {/* DEDYKOWANY PANEL: MODYFIKATORY ROZGRYWKI DRUŻYNOWEJ (NA GÓRZE) */}
               <div className="w-full bg-gradient-to-br from-neutral-900/90 via-black/80 to-neutral-950/90 border border-white/10 rounded-2xl p-5 shadow-2xl backdrop-blur-md flex flex-col gap-4">
@@ -5857,7 +8643,7 @@ export default function App() {
                           TRYB ŚWIĄTECZNY: DZIECI vs GRINCH
                         </h3>
                         <span className="text-[9px] px-2 py-0.5 rounded-full bg-yellow-400/20 text-yellow-300 border border-yellow-400/40 font-mono font-bold">
-                          CEL: 10 PREZENTÓW
+                          CEL: {HOLIDAY_PRESENT_TARGET} PREZENTÓW
                         </span>
                       </div>
                       <p className="text-[10px] text-emerald-200/70 font-bold uppercase tracking-wider">
@@ -5878,21 +8664,21 @@ export default function App() {
                     </p>
                   </div>
                   <div className="bg-black/35 border border-yellow-500/25 rounded-xl p-3.5 flex flex-col gap-1">
-                    <span className="text-[10px] font-black text-yellow-300 uppercase tracking-wider">🎁 2. PREZENT + 50% + 10s</span>
+                    <span className="text-[10px] font-black text-yellow-300 uppercase tracking-wider">🎁 2. PREZENT + 50% + 15s</span>
                     <p className="text-white/75 leading-relaxed">
-                      Pełna lina zeruje się i rzuca <span className="text-yellow-300 font-bold">Prezent</span> (<span className="text-white font-bold">50% liter</span>, <span className="text-white font-bold">10s</span> tylko dla Was). Brak wolnego pola? Przechodzi na następną rundę!
+                      Pełna lina zeruje się i rzuca <span className="text-yellow-300 font-bold">Prezent</span> (<span className="text-white font-bold">50% liter</span>, <span className="text-white font-bold">15s</span> tylko dla Was). Brak wolnego pola? Przechodzi na następną rundę!
                     </p>
                   </div>
                   <div className="bg-black/35 border border-emerald-500/25 rounded-xl p-3.5 flex flex-col gap-1">
-                    <span className="text-[10px] font-black text-emerald-300 uppercase tracking-wider">🏆 3. CEL 10 PREZENTÓW & 🪨 WĘGIEL</span>
+                    <span className="text-[10px] font-black text-emerald-300 uppercase tracking-wider">🏆 3. CEL {HOLIDAY_PRESENT_TARGET} PREZENTÓW & 🪨 WĘGIEL</span>
                     <p className="text-white/75 leading-relaxed">
-                      Pierwsza drużyna z <span className="text-white font-bold">10 Prezentami</span> wygrywa! Uważajcie na <span className="text-stone-300 font-bold">1× 🪨 Węgiel</span> co rundę – cofa linę (min. 0).
+                      Pierwsza drużyna z <span className="text-white font-bold">{HOLIDAY_PRESENT_TARGET} Prezentami</span> wygrywa! Uważajcie na <span className="text-stone-300 font-bold">1× 🪨 Węgiel</span> co rundę – cofa linę (min. 0).
                     </p>
                   </div>
                   <div className="bg-black/35 border border-cyan-400/25 rounded-xl p-3.5 flex flex-col gap-1">
                     <span className="text-[10px] font-black text-cyan-300 uppercase tracking-wider">❄️ 4. PŁATKI ŚNIEGU & !snow</span>
                     <p className="text-white/75 leading-relaxed">
-                      Łapcie spadające <span className="text-cyan-200 font-bold">❄️ Płatki</span> (4 = <span className="text-white font-bold">⚪ Śnieżka</span>). Od <span className="text-yellow-300 font-bold">2. rundy</span> MVP drużyny używa <span className="text-cyan-300 font-mono font-bold">!snow</span>, by zamrozić najdłuższe słowo na całą rundę!
+                      Łapcie spadające <span className="text-cyan-200 font-bold">❄️ Płatki</span> (4 = <span className="text-white font-bold">⚪ Śnieżka</span>). Od <span className="text-yellow-300 font-bold">2. rundy</span> MVP drużyny używa <span className="text-cyan-300 font-mono font-bold">!snow</span>, by zamrozić linę rywali (10s) oraz najdłuższe słowo na rundę!
                     </p>
                   </div>
                 </div>
@@ -6076,7 +8862,7 @@ export default function App() {
                             SKŁADY ŚWIĄTECZNE GOTOWE
                           </span>
                           <span className="text-[9px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold uppercase">
-                            CEL: 10 PREZENTÓW
+                            CEL: {HOLIDAY_PRESENT_TARGET} PREZENTÓW
                           </span>
                         </div>
                         <p className="text-[10px] text-yellow-400 font-bold uppercase tracking-wider">
@@ -6325,9 +9111,611 @@ export default function App() {
             </div>
           )}
 
-          {/* Shared Context Menu & Bottom Navigation Bar for Teams & Holiday Mode */}
-          {(gameMode === 'teams' || gameMode === 'holiday') && (
+          {/* EASTER MODE CONTENT (JAJKO NIESPODZIANKA) */}
+          {gameMode === 'easter' && (
+            <div className="w-full flex flex-col gap-6">
+              {/* Rules Summary Card */}
+              <div className="w-full bg-gradient-to-br from-[#231942]/95 via-[#17112B]/95 to-[#2D1A2B]/95 border border-amber-300/30 rounded-2xl p-5 shadow-2xl backdrop-blur-md flex flex-col gap-4 text-left">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-violet-400/20">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 rounded-xl bg-violet-600/30 text-amber-200 border border-amber-300/45 shadow-[0_0_15px_rgba(192,132,252,0.25)]">
+                      <EasterEggBadge className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-xs md:text-sm font-black uppercase text-white tracking-wider">
+                          JAJKO NIESPODZIANKA — SURVIVAL FFA
+                        </h3>
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-amber-300/20 text-amber-200 border border-amber-300/45 font-mono font-bold tabular-nums">
+                          BOMBA 45s • +10s PODANIE
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-violet-200/75 font-bold uppercase tracking-wider">
+                        Każdy na każdego (!join) • Runda 1 polowanie • Runda 2+ tykające zgniłe jajko!
+                      </p>
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 text-[9px] font-black uppercase tracking-wider text-amber-200">
+                    BEZ BONUSÓW I KAR
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px]">
+                  <div className="bg-black/35 border border-violet-400/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-amber-300 uppercase tracking-wider">🥚 1. ZAPISY (!join / !dolacz)</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Dołączcie przed startem (<span className="text-white font-bold">min. 2 graczy</span>). Widzowie bez <span className="text-amber-200 font-mono font-bold">!join</span> nie biorą udziału w rundzie.
+                    </p>
+                  </div>
+                  <div className="bg-black/35 border border-amber-300/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-amber-200 uppercase tracking-wider">🔎 2. UKRYTE JAJKO &amp; !cel</span>
+                    <p className="text-white/75 leading-relaxed">
+                      W 1. rundzie jedno hasło kryje jajko. Po rundzie znalazca wskazuje pierwszą ofiarę przez <span className="text-white font-mono font-bold">!cel &lt;numer&gt;</span> (nawet siebie!).
+                    </p>
+                  </div>
+                  <div className="bg-black/35 border border-emerald-400/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-emerald-300 uppercase tracking-wider">💣 3. +10s BEZ RESETU</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Posiadacz jajka ma <span className="text-white font-bold tabular-nums">45s</span>. Odgadnięte słowo podaje jajko dalej i dodaje <span className="text-emerald-300 font-bold">+10s</span> do licznika (bez resetu!).
+                    </p>
+                  </div>
+                  <div className="bg-black/35 border border-lime-400/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-lime-300 uppercase tracking-wider">🤢 4. &lt;10s PANIKA &amp; SMRODLIWY BUM</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Poniżej <span className="text-white font-bold tabular-nums">10s</span> odsłania się <span className="text-amber-200 font-bold">30% słów</span>. Na <span className="text-lime-300 font-bold">0s</span> zgniłe jajo wybucha i eliminuje gracza!
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Lobby Roster */}
+              <div className="w-full bg-bg-card border border-violet-400/35 rounded-2xl shadow-2xl flex flex-col overflow-hidden backdrop-blur-md">
+                <div className="w-full bg-gradient-to-r from-violet-950/75 via-[#1C1433]/90 to-amber-950/55 border-b border-violet-400/25 p-5 flex flex-wrap items-center justify-between gap-4 text-left">
+                  <div className="flex items-center gap-3">
+                    <span className="p-2.5 bg-violet-500/25 text-amber-200 rounded-xl border border-amber-300/40">
+                      <Users className="w-5 h-5" />
+                    </span>
+                    <div>
+                      <h3 className="font-black italic text-lg md:text-xl tracking-tight text-white uppercase">
+                        UCZESTNICY GRY (FFA)
+                      </h3>
+                      <p className="text-[11px] font-bold text-violet-200/75 uppercase tracking-wider">
+                        Wpisz na czacie: <code className="bg-black/50 px-2 py-0.5 rounded text-amber-300 font-mono">!join</code> lub <code className="bg-black/50 px-2 py-0.5 rounded text-amber-300 font-mono">!dolacz</code> • wyjście: <code className="bg-black/50 px-1.5 py-0.5 rounded text-red-300 font-mono">!leave</code>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="px-3 py-1 rounded-full bg-amber-300/20 border border-amber-300/45 text-amber-200 text-xs font-black font-mono tabular-nums">
+                      {teamLobbyPlayers.length} / MIN. 2 GRACZY
+                    </span>
+                    {teamLobbyPlayers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTeamLobbyPlayers([]);
+                          showFeedback("Wyczyszczono listę graczy", "hazard");
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/30 border border-red-500/30 text-[10px] font-black uppercase text-red-300 transition-colors cursor-pointer"
+                      >
+                        Wyczyść
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-5 flex flex-col gap-4">
+                  {teamLobbyPlayers.length === 0 ? (
+                    <div className="py-10 text-center space-y-2 border-2 border-dashed border-violet-400/25 rounded-xl bg-black/20">
+                      <EasterEggBadge className="w-9 h-9 mx-auto opacity-75" />
+                      <p className="text-xs font-black tracking-widest uppercase text-white/60">
+                        OCZEKIWANIE NA ZGŁOSZENIA (!join / !dolacz)...
+                      </p>
+                      <p className="text-[10px] text-white/35 uppercase">
+                        Każdy gracz dostanie swój numer do celowania komendą !cel &lt;numer&gt;
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-[260px] overflow-y-auto custom-scrollbar pr-1 text-left">
+                      {teamLobbyPlayers.map((player, idx) => (
+                        <div
+                          key={player}
+                          className="flex items-center justify-between gap-2 bg-violet-950/35 hover:bg-violet-900/45 border border-violet-400/25 px-3 py-2 rounded-xl transition-colors"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-amber-300/20 border border-amber-300/45 text-amber-200 font-mono text-[10px] font-black tabular-nums shrink-0">
+                              #{idx + 1}
+                            </span>
+                            <span className="text-xs font-bold text-white truncate">{player}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removePlayerFromLobby(player)}
+                            title="Usuń gracza"
+                            className="p-1 text-white/40 hover:text-red-400 transition-colors cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row gap-3 pt-2">
+                    {isDevAuthorized && (
+                      <button
+                        type="button"
+                        onClick={addTestPlayer}
+                        className="px-4 py-3.5 bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-300 border border-cyan-400/35 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <UserPlus className="w-4 h-4 shrink-0" />
+                        <span>+ Gracz testowy</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={!isConnected || teamLobbyPlayers.length < 2}
+                      onClick={startEasterGame}
+                      title={!isConnected ? "Najpierw połącz bota z kontem Twitch" : teamLobbyPlayers.length < 2 ? "Potrzeba min. 2 graczy (!join)" : undefined}
+                      className={`flex-1 py-4 rounded-xl font-black text-sm tracking-[0.2em] uppercase transition-all shadow-2xl active:scale-95 flex items-center justify-center gap-2.5 ${
+                        isConnected && teamLobbyPlayers.length >= 2
+                          ? 'bg-gradient-to-r from-violet-600 via-fuchsia-600 to-amber-500 hover:brightness-110 text-white shadow-[0_0_25px_rgba(192,132,252,0.45)] cursor-pointer'
+                          : 'bg-neutral-800 text-neutral-600 cursor-not-allowed opacity-50'
+                      }`}
+                    >
+                      <EasterEggBadge className="w-5 h-5" />
+                      <span>
+                        {!isConnected
+                          ? 'POŁĄCZ BOTA Z TWITCH, ABY GRAĆ'
+                          : teamLobbyPlayers.length < 2
+                            ? 'POTRZEBA MIN. 2 GRACZY (!join)'
+                            : 'START: JAJKO NIESPODZIANKA'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* VALENTINE MODE PLAYABLE LOBBY (WALENTYNKOWE DUETY) */}
+          {gameMode === 'valentine' && (
+            <div className="w-full flex flex-col gap-5 text-left">
+              {/* Compact Rules Card */}
+              <div className="w-full bg-gradient-to-br from-[#2B0C1C]/95 via-[#1A0812]/95 to-[#2D0D1F]/95 border border-rose-400/40 rounded-2xl p-5 shadow-2xl backdrop-blur-md flex flex-col gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-rose-400/20">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 rounded-xl bg-rose-600/25 text-rose-300 border border-rose-400/45 shadow-[0_0_16px_rgba(244,63,94,0.3)]">
+                      <ValentineHeartBadge className="w-5 h-5 valentine-heartbeat" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-xs md:text-sm font-black uppercase text-white tracking-wider">
+                          WALENTYNKOWE DUETY — BICIE SERC
+                        </h3>
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-rose-500/25 text-rose-200 border border-rose-400/45 font-mono font-bold">
+                          WYGRYWA OSTATNIA PARA
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-rose-200/75 font-bold uppercase tracking-wider mt-0.5">
+                        Naprzemienne rundy partnerów • Puls startowy 50% • 0% = Rozstanie (Kawalerowie)
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setValentineBreezeMode(prev => !prev)}
+                      className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all active:scale-95 cursor-pointer ${
+                        valentineBreezeMode
+                          ? 'bg-rose-500/30 border-rose-300/70 text-white shadow-[0_0_12px_rgba(244,63,94,0.35)]'
+                          : 'bg-white/5 hover:bg-white/10 border-white/15 text-rose-100/80'
+                      }`}
+                    >
+                      🌹 Poryw Róż
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px]">
+                  <div className="bg-black/35 border border-rose-400/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-rose-300 uppercase tracking-wider">💘 1. !join &amp; AMOR</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Widzowie wpisują <span className="text-amber-200 font-mono font-bold">!join</span>. Nieparzysty gracz na starcie to <span className="text-pink-200 font-bold">Amor</span> — a przy parzystej liczbie Amor losuje się z pierwszej pary, która spadnie do 0%!
+                    </p>
+                  </div>
+                  <div className="bg-black/35 border border-pink-400/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-pink-300 uppercase tracking-wider">🏹 2. STRZAŁA AMORA (!arrow)</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Amor zgaduje co rundę. Za <span className="text-white font-bold">2 słowa</span> ładuje strzałę — wpisując <span className="text-amber-200 font-mono font-bold">!arrow</span> tworzy <span className="text-amber-200 font-bold">Pole Amora</span> do końca rundy!
+                    </p>
+                  </div>
+                  <div className="bg-black/35 border border-amber-400/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-amber-200 uppercase tracking-wider">💓 3. PULS 50% (+5% POLE)</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Partnerzy grają na zmianę (P1/P2). Słowo daje <span className="text-emerald-300 font-bold">+litery%</span> (Pole Amora tylko dla par i daje ekstra <span className="text-amber-200 font-bold">+5% pulsu</span>!), 0 słów = <span className="text-rose-400 font-bold">-20%</span>.
+                    </p>
+                  </div>
+                  <div className="bg-black/35 border border-rose-300/25 rounded-xl p-3.5 flex flex-col gap-1">
+                    <span className="text-[10px] font-black text-rose-200 uppercase tracking-wider">💔 4. 0% = KAWALEROWIE</span>
+                    <p className="text-white/75 leading-relaxed">
+                      Spadek do <span className="text-rose-400 font-bold">0%</span> zamienia parę w <span className="text-amber-200 font-bold">Kawalerów</span> z ich własnymi pkt (bez Pól Amora). Wygrywa <span className="text-amber-200 font-bold">ostatnia para</span> — jeśli wszystkie spadną do 0%, nikt nie wygrywa!
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Lobby Roster + Pair Draw */}
+              <div className="w-full bg-bg-card border border-rose-400/35 rounded-2xl shadow-2xl flex flex-col overflow-hidden backdrop-blur-md">
+                <div className="w-full bg-gradient-to-r from-rose-950/75 via-[#280B1A]/90 to-pink-950/60 border-b border-rose-400/25 p-5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <span className="p-2.5 bg-rose-500/25 text-rose-200 rounded-xl border border-rose-300/40">
+                      <Users className="w-5 h-5" />
+                    </span>
+                    <div>
+                      <h3 className="font-black italic text-lg md:text-xl tracking-tight text-white uppercase">
+                        POCZEKALNIA &amp; DOBÓR PAR
+                      </h3>
+                      <p className="text-[11px] font-bold text-rose-200/80 uppercase tracking-wider">
+                        Lobby: <code className="bg-black/50 px-2 py-0.5 rounded text-amber-200 font-mono">!join</code> • <code className="bg-black/50 px-2 py-0.5 rounded text-rose-300 font-mono">!leave</code> • Amor w grze: <code className="bg-black/50 px-2 py-0.5 rounded text-pink-200 font-mono">!arrow</code>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className={`px-3 py-1 rounded-full border text-xs font-black font-mono tabular-nums ${
+                      teamLobbyPlayers.length >= 4
+                        ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                        : teamLobbyPlayers.length >= 2
+                          ? 'bg-amber-400/20 border-amber-300/45 text-amber-200'
+                          : 'bg-rose-500/20 border-rose-400/45 text-rose-200'
+                    }`}>
+                      {teamLobbyPlayers.length} GRACZY ({Math.floor(teamLobbyPlayers.length / 2)} {Math.floor(teamLobbyPlayers.length / 2) === 1 ? 'PARA' : 'PARY'})
+                    </span>
+                    {teamLobbyPlayers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTeamLobbyPlayers([]);
+                          setValentineLobbyPairs([]);
+                          setValentineLobbyBachelor(null);
+                          setValentineSelectedPlayer(null);
+                          showFeedback("Wyczyszczono listę graczy i pary", "hazard");
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/30 border border-red-500/30 text-[10px] font-black uppercase text-red-300 transition-colors cursor-pointer"
+                      >
+                        Wyczyść
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-5 flex flex-col gap-5">
+                  {/* Waiting Roster & Manual Pairing */}
+                  {(() => {
+                    const pairIdxByPlayer = new Map<string, number>();
+                    valentineLobbyPairs.forEach((pr, i) => {
+                      pairIdxByPlayer.set(pr.player1.toLowerCase(), i + 1);
+                      pairIdxByPlayer.set(pr.player2.toLowerCase(), i + 1);
+                    });
+                    const amorKey = valentineLobbyBachelor ? valentineLobbyBachelor.toLowerCase() : null;
+                    const unassignedPlayers = teamLobbyPlayers.filter(
+                      p => !pairIdxByPlayer.has(p.toLowerCase()) && p.toLowerCase() !== amorKey
+                    );
+                    const autoAmorPreview = !valentineLobbyBachelor && valentineLobbyPairs.length > 0 && unassignedPlayers.length === 1
+                      ? unassignedPlayers[0]
+                      : null;
+
+                    return (
+                      <>
+                        <div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                            <span className="text-[10px] font-black uppercase tracking-widest text-rose-200/70">
+                              ZAPISANI UCZESTNICY ({teamLobbyPlayers.length}) {unassignedPlayers.length > 0 && valentineLobbyPairs.length > 0 ? `• WOLNI: ${unassignedPlayers.length}` : ''}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {teamLobbyPlayers.length >= 2 && teamLobbyPlayers.length < 4 && (
+                                <span className="text-[10px] font-bold text-amber-300 uppercase">
+                                  Min. 4 osoby (2 pary) do pełnej rozgrywki
+                                </span>
+                              )}
+                              {(valentineLobbyPairs.length > 0 || valentineLobbyBachelor) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setValentineLobbyPairs([]);
+                                    setValentineLobbyBachelor(null);
+                                    setValentineSelectedPlayer(null);
+                                    showFeedback("Zresetowano ułożone pary — wszyscy wrócili do puli", "hazard");
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-[10px] font-black uppercase text-rose-200 transition-colors cursor-pointer"
+                                >
+                                  Resetuj pary
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Manual pairing instruction / active pick banner */}
+                          {teamLobbyPlayers.length >= 2 && (
+                            <div className={`mb-3 px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 transition-all ${
+                              valentineSelectedPlayer
+                                ? 'bg-amber-500/15 border-amber-300/60 shadow-[0_0_16px_rgba(251,191,36,0.18)]'
+                                : 'bg-black/30 border-rose-400/20'
+                            }`}>
+                              {valentineSelectedPlayer ? (
+                                <>
+                                  <span className="text-[11px] font-black text-amber-200 uppercase tracking-wide flex items-center gap-2">
+                                    <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400 animate-pulse shrink-0" />
+                                    PARTNER #1: <span className="text-white underline decoration-amber-300">{valentineSelectedPlayer}</span> — kliknij 2. wolnego gracza, aby stworzyć parę
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setValentineSelectedPlayer(null)}
+                                    className="px-2.5 py-1 rounded-lg bg-black/40 hover:bg-black/60 border border-white/15 text-[10px] font-black uppercase text-white/80 cursor-pointer"
+                                  >
+                                    Anuluj wybór
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="text-[10px] font-bold text-rose-100/75 uppercase tracking-wider">
+                                  💡 Ręczne dobieranie: kliknij 2 wolnych graczy, aby stworzyć parę (albo użyj 💘 przy nicku, by ustawić Amora) • lub kliknij LOSUJ PARY
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {teamLobbyPlayers.length === 0 ? (
+                            <div className="py-8 text-center space-y-2 border-2 border-dashed border-rose-400/25 rounded-xl bg-black/20">
+                              <ValentineHeartBadge className="w-9 h-9 mx-auto opacity-80" />
+                              <p className="text-xs font-black tracking-widest uppercase text-white/60">
+                                OCZEKIWANIE NA ZGŁOSZENIA (!join)...
+                              </p>
+                              <p className="text-[10px] text-white/35 uppercase">
+                                Zbierz graczy, ułóż lub wylosuj pary, a nieparzysta osoba zagra jako Amor!
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-[220px] overflow-y-auto custom-scrollbar pr-1">
+                              {teamLobbyPlayers.map((player, idx) => {
+                                const pKey = player.toLowerCase();
+                                const assignedPairNum = pairIdxByPlayer.get(pKey);
+                                const isAssignedAmor = amorKey === pKey;
+                                const isSelected = valentineSelectedPlayer?.toLowerCase() === pKey;
+                                const isFree = !assignedPairNum && !isAssignedAmor;
+
+                                return (
+                                  <div
+                                    key={player}
+                                    onClick={() => {
+                                      if (isFree) handleValentineSelectForPair(player);
+                                    }}
+                                    title={
+                                      assignedPairNum
+                                        ? `W Parze #${assignedPairNum}`
+                                        : isAssignedAmor
+                                          ? 'Wybrany jako Amor'
+                                          : isSelected
+                                            ? 'Kliknij ponownie, aby odznaczyć'
+                                            : valentineSelectedPlayer
+                                              ? `Kliknij, aby połączyć z ${valentineSelectedPlayer}`
+                                              : 'Kliknij, aby wybrać jako Partner #1 do nowej pary'
+                                    }
+                                    className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border transition-all ${
+                                      isSelected
+                                        ? 'bg-amber-500/25 border-amber-300 shadow-[0_0_15px_rgba(251,191,36,0.3)] cursor-pointer ring-1 ring-amber-300/60'
+                                        : assignedPairNum
+                                          ? 'bg-rose-950/60 border-rose-400/45 opacity-80'
+                                          : isAssignedAmor
+                                            ? 'bg-pink-900/50 border-pink-300/60'
+                                            : 'bg-rose-950/35 hover:bg-rose-900/55 border-rose-400/25 hover:border-amber-300/55 cursor-pointer'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className={`w-5 h-5 rounded-md border font-mono text-[10px] font-black flex items-center justify-center shrink-0 ${
+                                        isSelected
+                                          ? 'bg-amber-400/30 border-amber-200 text-amber-100'
+                                          : 'bg-rose-500/25 border-rose-400/40 text-rose-200'
+                                      }`}>
+                                        {idx + 1}
+                                      </span>
+                                      <div className="flex flex-col min-w-0">
+                                        <span className="text-xs font-bold text-white truncate">{player}</span>
+                                        {assignedPairNum ? (
+                                          <span className="text-[8px] font-black uppercase text-rose-300">PARA #{assignedPairNum}</span>
+                                        ) : isAssignedAmor ? (
+                                          <span className="text-[8px] font-black uppercase text-pink-200">💘 AMOR</span>
+                                        ) : isSelected ? (
+                                          <span className="text-[8px] font-black uppercase text-amber-200">WYBRANY (P1)</span>
+                                        ) : null}
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      {isFree && teamLobbyPlayers.length >= 3 && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            assignValentineAmor(player);
+                                          }}
+                                          title="Ustaw tego gracza jako Amora"
+                                          className="p-1 rounded-md text-pink-300/75 hover:text-pink-100 hover:bg-pink-500/25 transition-colors cursor-pointer text-[11px] leading-none"
+                                        >
+                                          💘
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          removePlayerFromLobby(player);
+                                        }}
+                                        title="Usuń gracza z poczekalni"
+                                        className="p-1 text-white/40 hover:text-red-400 transition-colors cursor-pointer shrink-0"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Arranged / Drawn Pairs Preview */}
+                        {(valentineLobbyPairs.length > 0 || valentineLobbyBachelor) && (
+                          <div className="border-t border-rose-400/20 pt-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[10px] font-black uppercase tracking-widest text-amber-200 flex items-center gap-1.5">
+                                <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400 valentine-heartbeat" />
+                                USTAWIONE PARY ({valentineLobbyPairs.length}) {(valentineLobbyBachelor || autoAmorPreview) ? '+ 1 AMOR' : ''}
+                              </span>
+                              <span className="text-[10px] font-bold text-rose-200/70 uppercase">
+                                Startowy puls każdej pary: 50% • Możesz zamienić kolejność P1 ⇄ P2 lub rozłączyć parę
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[260px] overflow-y-auto custom-scrollbar pr-1">
+                              {valentineLobbyPairs.map((pair, idx) => (
+                                <div
+                                  key={pair.id}
+                                  className="p-3 rounded-xl bg-gradient-to-br from-rose-950/60 via-[#290B1A] to-pink-950/50 border border-rose-400/45 flex flex-col gap-2 shadow-lg"
+                                >
+                                  <div className="flex items-center justify-between text-[9px] font-black uppercase tracking-widest text-rose-200/80">
+                                    <span>💘 PARA #{idx + 1}</span>
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-amber-200 font-mono">PULS: 50%</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => swapValentinePairOrder(pair.id)}
+                                        title="Zamień kolejność: Partner #1 (R1) ⇄ Partner #2 (R2)"
+                                        className="p-1 rounded-md bg-white/5 hover:bg-rose-500/25 border border-white/15 text-rose-200 hover:text-white transition-colors cursor-pointer"
+                                      >
+                                        <ArrowLeftRight className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => removeValentinePair(pair.id)}
+                                        title="Rozwiąż parę (gracze wrócą do puli wolnych)"
+                                        className="p-1 rounded-md bg-white/5 hover:bg-red-500/30 border border-white/15 text-white/60 hover:text-red-300 transition-colors cursor-pointer"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-2 bg-black/40 rounded-lg px-3 py-2 border border-white/10">
+                                    <div className="flex flex-col min-w-0">
+                                      <span className="text-[8px] font-black uppercase text-amber-200/80">PARTNER #1 (R1)</span>
+                                      <span className="font-black text-xs text-white truncate">{pair.player1}</span>
+                                    </div>
+                                    <Heart className="w-4 h-4 text-rose-400 fill-rose-400 shrink-0 valentine-heartbeat" />
+                                    <div className="flex flex-col items-end min-w-0">
+                                      <span className="text-[8px] font-black uppercase text-pink-200/75">PARTNER #2 (R2)</span>
+                                      <span className="font-black text-xs text-white truncate">{pair.player2}</span>
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+
+                              {(valentineLobbyBachelor || autoAmorPreview) && (
+                                <div className="sm:col-span-2 p-3 rounded-xl bg-gradient-to-r from-pink-950/55 via-[#300D22] to-amber-950/45 border border-pink-300/50 flex flex-wrap items-center justify-between gap-3">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className="px-2 py-1 rounded-lg bg-pink-400/25 border border-pink-300/55 text-[10px] font-black text-pink-100 uppercase shrink-0">
+                                      💘 AMOR {autoAmorPreview ? '(AUTO — NIEPARZYSTY)' : '(BEZ PARY)'}
+                                    </span>
+                                    <span className="font-black text-sm text-white truncate">
+                                      {valentineLobbyBachelor || autoAmorPreview}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="text-[10px] font-bold text-amber-200/85 uppercase">
+                                      2 słowa = 1 strzała (!arrow) • Pole Amora +5% pulsu tylko dla par
+                                    </span>
+                                    {valentineLobbyBachelor && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setValentineLobbyBachelor(null)}
+                                        title="Usuń z roli Amora (wróci do puli wolnych)"
+                                        className="p-1 rounded-md bg-white/5 hover:bg-red-500/30 border border-white/15 text-white/70 hover:text-red-300 transition-colors cursor-pointer"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+
+                  {/* Actions */}
+                  <div className="flex flex-col sm:flex-row gap-3 pt-2 border-t border-rose-400/20">
+                    {isDevAuthorized && (
+                      <button
+                        type="button"
+                        onClick={addTestPlayer}
+                        className="px-4 py-3.5 bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-300 border border-cyan-400/35 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <UserPlus className="w-4 h-4 shrink-0" />
+                        <span>+ Gracz testowy</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={teamLobbyPlayers.length < 2}
+                      onClick={drawValentinePairs}
+                      className={`px-5 py-3.5 rounded-xl font-black text-xs tracking-wider uppercase transition-all flex items-center justify-center gap-2 border ${
+                        teamLobbyPlayers.length >= 2
+                          ? 'bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 border-rose-300/60 shadow-[0_0_15px_rgba(244,63,94,0.25)] cursor-pointer active:scale-95'
+                          : 'bg-neutral-800 text-neutral-600 border-neutral-700 cursor-not-allowed opacity-50'
+                      }`}
+                    >
+                      <Shuffle className="w-4 h-4 text-amber-200 shrink-0" />
+                      <span>{valentineLobbyPairs.length > 0 ? 'PRZELOSUJ PARY' : 'LOSUJ PARY'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!isConnected || valentineLobbyPairs.length === 0}
+                      onClick={startValentineGame}
+                      title={
+                        !isConnected
+                          ? "Najpierw połącz bota z kontem Twitch"
+                          : valentineLobbyPairs.length === 0
+                            ? "Najpierw ułóż pary ręcznie lub kliknij LOSUJ PARY"
+                            : undefined
+                      }
+                      className={`flex-1 py-4 rounded-xl font-black text-sm tracking-[0.18em] uppercase transition-all shadow-2xl active:scale-95 flex items-center justify-center gap-2.5 ${
+                        isConnected && valentineLobbyPairs.length > 0
+                          ? 'bg-gradient-to-r from-rose-600 via-pink-600 to-amber-500 hover:brightness-110 text-white shadow-[0_0_25px_rgba(244,63,94,0.45)] cursor-pointer'
+                          : 'bg-neutral-800 text-neutral-600 cursor-not-allowed opacity-50'
+                      }`}
+                    >
+                      <ValentineHeartBadge className="w-5 h-5" />
+                      <span>
+                        {!isConnected
+                          ? 'POŁĄCZ BOTA Z TWITCH'
+                          : valentineLobbyPairs.length === 0
+                            ? 'UŁÓŻ LUB WYLOSUJ PARY'
+                            : 'START: WALENTYNKOWE DUETY'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Shared Context Menu & Bottom Navigation Bar for Teams, Holiday, Easter & Valentine Mode */}
+          {(gameMode === 'teams' || gameMode === 'holiday' || gameMode === 'easter' || gameMode === 'valentine') && (
             <>
+              {(gameMode === 'teams' || gameMode === 'holiday') && (
               <AnimatePresence>
                 {lobbyContextMenu && (
                   <>
@@ -6452,26 +9840,43 @@ export default function App() {
                   </>
                 )}
               </AnimatePresence>
+              )}
 
               {/* Bottom Navigation Bar */}
               <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-3 mt-6">
                 <button
                   onClick={() => {
-                    setHelpTab(gameMode === 'holiday' ? 'holiday' : 'teams');
+                    setHelpTab(gameMode === 'holiday' ? 'holiday' : gameMode === 'easter' ? 'easter' : gameMode === 'valentine' ? 'valentine' : 'teams');
                     setShowHelp(true);
                   }}
                   className={`w-full py-4 px-4 rounded-xl font-black text-xs tracking-wider uppercase transition-all border text-white flex items-center justify-center gap-2 group shadow-xl active:scale-95 cursor-pointer ${
                     gameMode === 'holiday'
                       ? 'bg-gradient-to-r from-red-600/25 via-yellow-500/20 to-emerald-600/25 hover:from-red-600/40 hover:to-emerald-600/40 border-yellow-500/40'
-                      : 'bg-gradient-to-r from-blue-600/20 via-purple-600/20 to-red-600/20 hover:from-blue-600/35 hover:to-red-600/35 border-purple-500/40'
+                      : gameMode === 'easter'
+                        ? 'bg-gradient-to-r from-violet-600/25 via-fuchsia-500/20 to-amber-500/25 hover:from-violet-600/40 hover:to-amber-500/40 border-amber-300/40'
+                        : gameMode === 'valentine'
+                          ? 'bg-gradient-to-r from-rose-600/30 via-pink-500/25 to-amber-400/20 hover:from-rose-600/45 hover:to-pink-500/45 border-rose-400/50'
+                          : 'bg-gradient-to-r from-blue-600/20 via-purple-600/20 to-red-600/20 hover:from-blue-600/35 hover:to-red-600/35 border-purple-500/40'
                   }`}
                 >
                   {gameMode === 'holiday' ? (
                     <Gift className="w-4 h-4 text-yellow-300 group-hover:scale-110 transition-transform" />
+                  ) : gameMode === 'easter' ? (
+                    <EasterEggBadge className="w-4 h-4 group-hover:scale-110 transition-transform" />
+                  ) : gameMode === 'valentine' ? (
+                    <ValentineHeartBadge className="w-4 h-4 group-hover:scale-110 transition-transform" />
                   ) : (
                     <Swords className="w-4 h-4 text-yellow-300 group-hover:scale-110 transition-transform" />
                   )}
-                  <span>{gameMode === 'holiday' ? 'INSTRUKCJA: DZIECI vs GRINCH' : 'INSTRUKCJA GRY DRUŻYNOWEJ'}</span>
+                  <span>
+                    {gameMode === 'holiday'
+                      ? 'INSTRUKCJA: DZIECI vs GRINCH'
+                      : gameMode === 'easter'
+                        ? 'INSTRUKCJA: JAJKO NIESPODZIANKA'
+                        : gameMode === 'valentine'
+                          ? 'INSTRUKCJA: WALENTYNKOWE DUETY'
+                          : 'INSTRUKCJA GRY DRUŻYNOWEJ'}
+                  </span>
                 </button>
                 <button
                   onClick={() => setGameState('stats')}
@@ -6490,9 +9895,271 @@ export default function App() {
               </div>
             </>
           )}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-          <div className="mt-8 flex justify-center">
-            <span className="text-[9px] font-black tracking-widest text-neutral-600 uppercase">WERSJA: {appVersion}</span>
+        <div className="mt-8 flex justify-center z-10">
+          <span className="text-[9px] font-black tracking-widest text-neutral-600 uppercase">WERSJA: {appVersion}</span>
+        </div>
+        {renderGlobalOverlays()}
+      </div>
+    );
+  }
+
+  // --- EASTER TARGET PICK SCREEN (!cel <numer>) ---
+  if (gameState === 'easterTargetPick') {
+    const finderName = easterEggFinder || easterAlivePlayers[0] || 'Znalazca';
+    return (
+      <div className="min-h-screen bg-bg-main text-text-primary font-sans flex flex-col items-center justify-center p-6 pt-14 pb-16 relative overflow-y-auto custom-scrollbar">
+        <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[620px] h-[320px] bg-violet-600/20 rounded-full blur-3xl pointer-events-none" />
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          className="max-w-3xl w-full bg-bg-card/95 border border-amber-300/40 rounded-3xl p-6 md:p-8 shadow-2xl backdrop-blur-xl z-10 space-y-6"
+        >
+          <div className="text-center space-y-3">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-violet-600/30 border-2 border-amber-300/60 flex items-center justify-center shadow-[0_0_25px_rgba(192,132,252,0.4)]">
+              <EasterEggBadge className="w-9 h-9" />
+            </div>
+            <h2 className="text-2xl md:text-4xl font-black italic tracking-tight text-amber-200 uppercase">
+              {easterEggOrigin?.reason === 'round1_leader'
+                ? `👑 ${finderName} DOSTAŁ JAJKO (LIDER RUNDY 1)!`
+                : easterEggOrigin?.reason === 'tie_draw'
+                  ? `🎲 ${finderName} WYLOSOWANY PO REMISIE LIDERÓW!`
+                  : easterEggOrigin?.reason === 'zero_draw'
+                    ? `🎲 ${finderName} WYLOSOWANY DO JAJKA!`
+                    : `🥚 ${finderName} ZNALAZŁ JAJKO NIESPODZIANKĘ!`}
+            </h2>
+            <div className="inline-flex flex-wrap items-center justify-center gap-2 bg-black/50 border border-violet-400/35 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-white">
+              <span>{finderName} WPISZ NA CZACIE:</span>
+              <code className="px-2.5 py-1 rounded bg-amber-300 text-black font-mono">!cel &lt;NUMER&gt;</code>
+            </div>
+            <p className="text-xs font-bold text-violet-200/75 uppercase tracking-wider">
+              Wybierz, kto rozpocznie 2. rundę z tykającą bombą (45s) — możesz wybrać nawet siebie!
+            </p>
+            {easterEggOrigin && (
+              <div className="inline-block bg-violet-950/70 border border-amber-300/35 text-amber-100 px-4 py-2 rounded-xl text-[11px] font-bold tracking-wide">
+                {easterEggOrigin.reason === 'found_word' && (
+                  <span>🥚 {easterEggOrigin.recipient} otrzymał jajko, bo odnalazł ukryte hasło <strong className="text-amber-300 font-mono">"{easterEggOrigin.word}"</strong>.</span>
+                )}
+                {easterEggOrigin.reason === 'round1_leader' && (
+                  <span>👑 Nikt nie trafił ukrytego jajka — {easterEggOrigin.recipient} otrzymał je jako lider punktowy Rundy 1 (<strong className="text-amber-300">{easterEggOrigin.points} pkt</strong>).</span>
+                )}
+                {easterEggOrigin.reason === 'tie_draw' && (
+                  <span>🎲 Nikt nie trafił jajka, a w Rundzie 1 był remis liderów ({easterEggOrigin.tiedPlayers?.join(' vs ')} • po <strong className="text-amber-300">{easterEggOrigin.points} pkt</strong>) — losowanie wskazało <strong className="text-amber-300">{easterEggOrigin.recipient}</strong>!</span>
+                )}
+                {easterEggOrigin.reason === 'zero_draw' && (
+                  <span>🎲 Nikt nie trafił jajka ani hasła w Rundzie 1 — losowanie wskazało <strong className="text-amber-300">{easterEggOrigin.recipient}</strong>!</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-[45vh] overflow-y-auto custom-scrollbar pr-1">
+            {easterAlivePlayers.map((player, idx) => {
+              const num = idx + 1;
+              const isFinder = player.toLowerCase() === finderName.toLowerCase();
+              return (
+                <button
+                  key={player}
+                  type="button"
+                  disabled={easterTargetIntro.show}
+                  onClick={() => confirmEasterTargetPick(num)}
+                  title={`Wybierz #${num} ${player} jako cel bomby`}
+                  className={`flex items-center justify-between gap-2 px-3.5 py-3 rounded-xl border text-left transition-all active:scale-95 cursor-pointer disabled:opacity-60 disabled:pointer-events-none ${
+                    isFinder
+                      ? 'bg-amber-400/15 hover:bg-amber-400/25 border-amber-300/65 text-white'
+                      : 'bg-violet-950/45 hover:bg-violet-800/50 border-violet-400/30 text-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="px-2 py-1 rounded-lg bg-amber-300 text-black font-mono text-xs font-black tabular-nums shrink-0">
+                      #{num}
+                    </span>
+                    <span className="font-bold text-sm truncate">{player}</span>
+                  </div>
+                  {isFinder && (
+                    <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-300/25 text-amber-200 border border-amber-300/40 shrink-0">
+                      {easterEggOrigin?.reason === 'round1_leader'
+                        ? 'LIDER R1'
+                        : easterEggOrigin?.reason === 'tie_draw' || easterEggOrigin?.reason === 'zero_draw'
+                          ? 'WYLOSOWANY'
+                          : 'ZNALAZCA'}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-2 border-t border-white/10">
+            <button
+              type="button"
+              disabled={easterAlivePlayers.length === 0 || easterTargetIntro.show}
+              onClick={() => {
+                if (easterAlivePlayers.length === 0) return;
+                const randomNum = Math.floor(Math.random() * easterAlivePlayers.length) + 1;
+                confirmEasterTargetPick(randomNum);
+              }}
+              className="flex-1 py-3.5 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-amber-500 hover:brightness-110 text-white font-black text-xs tracking-widest uppercase transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
+            >
+              <Shuffle className="w-4 h-4 shrink-0" />
+              <span>LOSUJ CEL (AFK / HOST)</span>
+            </button>
+            <button
+              type="button"
+              onClick={exitToLobby}
+              className="px-6 py-3.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/75 hover:text-white font-black text-xs tracking-widest uppercase transition-all cursor-pointer"
+            >
+              POWRÓT DO MENU
+            </button>
+          </div>
+        </motion.div>
+        {renderGlobalOverlays()}
+      </div>
+    );
+  }
+
+  // --- VALENTINE PRE-COUNTDOWN PARTNER TURN SCREEN (HOST CONFIRMATION) ---
+  if (gameState === 'valentineTurnIntro') {
+    const alivePairs = valentinePairs.filter(p => p.alive);
+    const activeRoleLabel = teamRound % 2 === 1 ? 'PARTNER #1' : 'PARTNER #2';
+    return (
+      <div className="min-h-screen bg-bg-main text-text-primary font-sans flex flex-col items-center justify-center p-6 pt-14 pb-16 relative overflow-y-auto custom-scrollbar">
+        <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[640px] h-[340px] bg-gradient-to-r from-rose-600/20 via-pink-500/15 to-amber-300/15 rounded-full blur-3xl pointer-events-none" />
+
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          className="max-w-3xl w-full bg-bg-card/95 border-2 border-rose-400/50 rounded-3xl p-6 md:p-8 shadow-[0_0_50px_rgba(244,63,94,0.25)] backdrop-blur-xl z-10 space-y-6"
+        >
+          <div className="text-center space-y-2.5">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-600/30 border-2 border-rose-300/65 flex items-center justify-center shadow-[0_0_24px_rgba(244,63,94,0.45)]">
+              <ValentineHeartBadge className="w-9 h-9 valentine-heartbeat" />
+            </div>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/20 border border-rose-400/45 text-[10px] font-black uppercase tracking-widest text-rose-200">
+              <span>💘 RUNDA {teamRound}</span>
+              <span>•</span>
+              <span className="text-amber-200">ZMIANA PARTNERÓW</span>
+            </div>
+            <h2 className="text-2xl md:text-4xl font-black italic tracking-tight text-white uppercase">
+              W TEJ RUNDZIE ODPOWIADA <span className="text-rose-300">{activeRoleLabel}</span>!
+            </h2>
+            <p className="text-xs font-bold text-rose-200/80 uppercase tracking-wider">
+              Zgadnięcie słowa dodaje tyle % pulsu ile ma liter • Brak słowa = -20% pulsu (wyniki w podsumowaniu)
+            </p>
+          </div>
+
+          {/* Pairs Turn Assignments */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[42vh] overflow-y-auto custom-scrollbar pr-1">
+            {alivePairs.map((pair, idx) => {
+              const activePartner = teamRound % 2 === 1 ? pair.player1 : pair.player2;
+              const restingPartner = teamRound % 2 === 1 ? pair.player2 : pair.player1;
+              return (
+                <div
+                  key={pair.id}
+                  className="p-4 rounded-2xl bg-gradient-to-br from-rose-950/65 via-[#250A18] to-pink-950/50 border border-rose-400/45 flex flex-col gap-2.5 shadow-lg"
+                >
+                  <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-widest text-rose-200/75">
+                    <span>💘 PARA #{idx + 1}</span>
+                    <span className="text-emerald-300">AKTYWNA W RUNDZIE {teamRound}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 bg-emerald-500/15 border border-emerald-400/45 rounded-xl px-3.5 py-2.5">
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-[9px] font-black uppercase tracking-wider text-emerald-300">
+                        ▶ ODPOWIADA TERAZ ({activeRoleLabel})
+                      </span>
+                      <span className="font-black text-base text-white truncate">{activePartner}</span>
+                    </div>
+                    <Heart className="w-5 h-5 text-rose-400 fill-rose-400 shrink-0 valentine-heartbeat" />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 px-2 text-[11px]">
+                    <span className="text-white/45 font-bold uppercase text-[9px]">⏸️ Pauzuje w tej rundzie:</span>
+                    <span className="text-white/75 font-bold truncate">{restingPartner}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* New Amor Promotion Announcement (when promoted from first broken pair at 0% before starting next round) */}
+          {valentineAmor && valentineAmor.promotedFromRound === teamRound - 1 && (
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-rose-600/35 via-pink-500/30 to-amber-500/30 border-2 border-amber-300/80 shadow-[0_0_28px_rgba(251,191,36,0.35)] text-center space-y-1">
+              <div className="text-[11px] font-black uppercase tracking-[0.2em] text-amber-200">
+                💘 NOWY AMOR PRZED RUNDĄ {teamRound}!
+              </div>
+              <p className="text-base md:text-lg font-black text-white uppercase">
+                Gracz <span className="text-amber-200 underline decoration-pink-300/70 underline-offset-4">{valentineAmor.username}</span> został wylosowany jako AMOR!
+              </p>
+              <p className="text-[11px] font-bold text-pink-100/90">
+                Po rozpadzie pierwszej pary w Rundzie {teamRound - 1} przejmuje rolę Amora (2 słowa = !arrow → Pole Amora +5% dla par).
+              </p>
+            </div>
+          )}
+
+          {/* Amor */}
+          {valentineAmor && (
+            <div className={`p-3.5 rounded-2xl bg-gradient-to-r from-pink-950/55 via-[#2F0D22] to-amber-950/40 flex flex-wrap items-center justify-between gap-2 ${
+              valentineAmor.promotedFromRound === teamRound - 1
+                ? 'border-2 border-amber-300/75 shadow-[0_0_20px_rgba(251,191,36,0.25)]'
+                : 'border border-pink-300/50'
+            }`}>
+              <div className="flex items-center gap-2 text-xs font-black text-pink-100 uppercase">
+                <span>💘 AMOR (GRA CO RUNDĘ):</span>
+                <span className="px-2.5 py-1 rounded-lg bg-black/45 border border-pink-300/45 text-white">
+                  {valentineAmor.username}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-black text-amber-200 uppercase">
+                <span>🏹 Strzały (!arrow): {valentineAmor.arrows}</span>
+                <span className="text-white/40">•</span>
+                <span className="text-pink-200">Postęp: {valentineAmor.chargeWords}/2 słów</span>
+              </div>
+            </div>
+          )}
+
+          {/* Kawalerowie */}
+          {valentineBachelors.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-amber-950/35 border border-amber-300/40 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-black text-amber-200 uppercase">
+                <span>🏹 KAWALEROWIE PO ROZSTANIU (BEZ PÓL AMORA):</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {valentineBachelors.map(b => (
+                  <span
+                    key={b.username}
+                    className="px-2.5 py-1 rounded-lg bg-black/45 border border-amber-300/40 text-xs font-bold text-white"
+                  >
+                    💔 {b.username}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Host Confirmation Actions */}
+          <div className="flex flex-col sm:flex-row gap-3 pt-2 border-t border-rose-400/20">
+            <button
+              type="button"
+              onClick={() => {
+                setCountdownValue(5);
+                setGameState('countdown');
+              }}
+              className="flex-1 py-4 px-6 rounded-xl bg-gradient-to-r from-rose-600 via-pink-600 to-amber-500 hover:brightness-110 text-white font-black text-sm tracking-[0.18em] uppercase transition-all shadow-[0_0_28px_rgba(244,63,94,0.45)] active:scale-95 flex items-center justify-center gap-2.5 cursor-pointer"
+            >
+              <ValentineHeartBadge className="w-5 h-5" />
+              <span>ZATWIERDŹ I ROZPOCZNIJ ODLICZANIE (5s)</span>
+            </button>
+            <button
+              type="button"
+              onClick={exitToLobby}
+              className="px-6 py-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/75 hover:text-white font-black text-xs tracking-widest uppercase transition-all cursor-pointer"
+            >
+              POWRÓT DO MENU
+            </button>
           </div>
         </motion.div>
         {renderGlobalOverlays()}
@@ -6512,7 +10179,11 @@ export default function App() {
             className={`relative z-10 text-[15rem] font-black italic tracking-tighter ${
               isHolidayActive
                 ? 'text-yellow-400 drop-shadow-[0_0_50px_rgba(220,38,38,0.65)]'
-                : 'text-accent-red drop-shadow-[0_0_50px_rgba(230,57,70,0.5)]'
+                : isEasterActive
+                  ? 'text-amber-300 drop-shadow-[0_0_50px_rgba(167,139,250,0.65)]'
+                  : isValentineActive
+                    ? 'text-rose-400 drop-shadow-[0_0_50px_rgba(244,63,94,0.7)]'
+                    : 'text-accent-red drop-shadow-[0_0_50px_rgba(230,57,70,0.5)]'
             }`}
          >
             {countdownValue > 0 ? countdownValue : "GO!"}
@@ -6524,14 +10195,32 @@ export default function App() {
             className={`absolute bottom-0 left-0 h-2 z-10 ${
               isHolidayActive
                 ? 'bg-gradient-to-r from-red-600 via-yellow-400 to-emerald-500'
-                : 'bg-accent-red'
+                : isEasterActive
+                  ? 'bg-gradient-to-r from-violet-500 via-pink-400 to-amber-300'
+                  : isValentineActive
+                    ? 'bg-gradient-to-r from-rose-600 via-pink-400 to-amber-200'
+                    : 'bg-accent-red'
             }`}
          />
          <div className={`relative z-10 mt-12 text-[10px] font-black tracking-[1em] uppercase ${
-           isHolidayActive ? 'text-emerald-200/80' : 'text-text-secondary opacity-50'
+           isHolidayActive ? 'text-emerald-200/80' : isEasterActive ? 'text-violet-200/85' : isValentineActive ? 'text-rose-200/85' : 'text-text-secondary opacity-50'
          }`}>
             PRZECHODZENIE DO PANELU GRY...
          </div>
+         {gameMode === 'easter' && teamRound >= 2 && easterEggHolder && (
+           <motion.div
+             initial={{ opacity: 0, y: 12 }}
+             animate={{ opacity: 1, y: 0 }}
+             className="relative z-10 mt-5 px-6 py-3 rounded-2xl bg-[#160F24]/90 border-2 border-amber-300/70 shadow-[0_0_30px_rgba(245,158,11,0.4)] text-center backdrop-blur-md"
+           >
+             <div className="text-xs md:text-sm font-black uppercase tracking-wider text-amber-300 tabular-nums">
+               🥚💣 JAJKO MA: <span className="text-white">{easterEggHolder}</span> ({easterEggTimeLeft}s)
+             </div>
+             <div className="text-[10px] font-black uppercase tracking-widest text-lime-300 mt-0.5">
+               ⚠️ PRZYGOTUJ SIĘ — PO ODLICZANIU BOMBA ZACZYNA TYKAĆ!
+             </div>
+           </motion.div>
+         )}
          {renderGlobalOverlays()}
       </div>
     );
@@ -6544,12 +10233,21 @@ export default function App() {
     const sortedByGameWins = (Object.entries(globalStats) as [string, UserStats][]).sort((a, b) => (b[1].gameWins || 0) - (a[1].gameWins || 0));
     const sortedByMaster = (Object.entries(globalStats) as [string, UserStats][]).sort((a, b) => (b[1].masterWordWins || 0) - (a[1].masterWordWins || 0));
     const sortedByStreaks = (Object.entries(globalStats) as [string, UserStats][]).sort((a, b) => (b[1].maxStreak || 0) - (a[1].maxStreak || 0));
-    const sortedByShields = (Object.entries(globalStats) as [string, UserStats][]).sort((a, b) => (b[1].totalShields || 0) - (a[1].totalShields || 0));
     const sortedByTeamMvp = (Object.entries(globalStats) as [string, UserStats][]).sort((a, b) => (b[1].teamMvp || 0) - (a[1].teamMvp || 0));
     const sortedByHoliday = (Object.entries(globalStats) as [string, UserStats][])
       .filter(([_, u]) => u.holidaySeasonKey === currentHolidaySeasonId && (u.holidayPoints || 0) > 0)
       .sort((a, b) => (b[1].holidayPoints || 0) - (a[1].holidayPoints || 0) || b[1].points - a[1].points);
+    const sortedByHardcore = (Object.entries(globalStats) as [string, UserStats][])
+      .filter(([_, u]) => (u.hardcorePoints || 0) > 0)
+      .sort((a, b) => (b[1].hardcorePoints || 0) - (a[1].hardcorePoints || 0) || b[1].points - a[1].points);
+    const sortedByEaster = (Object.entries(globalStats) as [string, UserStats][])
+      .filter(([_, u]) => (u.easterWins || 0) > 0)
+      .sort((a, b) => (b[1].easterWins || 0) - (a[1].easterWins || 0) || b[1].points - a[1].points);
+    const sortedByValentine = (Object.entries(globalStats) as [string, UserStats][])
+      .filter(([_, u]) => (u.valentineWins || 0) > 0)
+      .sort((a, b) => (b[1].valentineWins || 0) - (a[1].valentineWins || 0) || b[1].points - a[1].points);
     const globalMaxLevel = Math.max(...(Object.values(globalStats) as UserStats[]).map(s => s.maxLevelReached || 0), 0);
+    const globalHardcoreMaxLevel = Math.max(...(Object.values(globalStats) as UserStats[]).map(s => s.maxHardcoreLevelReached || 0), 0);
 
     const handleReset = () => {
       setGlobalStats({});
@@ -6633,15 +10331,23 @@ export default function App() {
           {/* TAB SWITCHER */}
           <div className="flex bg-bg-card border border-border-color p-1.5 rounded-2xl overflow-x-auto custom-scrollbar shadow-xl gap-1">
             {[
-              { id: 'world', icon: Globe, label: 'REKORD', desc: 'Najwyższy poziom osiągnięty przez społeczność (Tylko tryb klasyczny)' },
+              { id: 'world', icon: Globe, label: 'REKORD', desc: 'Najwyższy poziom osiągnięty przez społeczność (Tryb Klasyczny oraz Tryb Hardcore)' },
               { id: 'points', icon: Trophy, label: 'PUNKTY', desc: 'Suma wszystkich odgadniętych liter' },
+              { id: 'hardcore', icon: Skull, label: 'HARDCORE', desc: 'Punkty zdobyte wyłącznie w trybie Hardcore — wyłącznie gracz #1 otrzymuje odznakę Czaszki!' },
               { id: 'rounds', icon: CheckCircle2, label: 'RUNDY', desc: 'Liczba rund zakończonych na 1. miejscu' },
               { id: 'games', icon: Trophy, label: 'SESJE', desc: 'Liczba wygranych całych sesji gry' },
               { id: 'masters', icon: Crown, label: 'MISTRZ', desc: 'Pierwsze odkrycia głównego hasła poziomu' },
               { id: 'streaks', icon: Flame, label: 'SERIE', desc: 'Najdłuższa seria wygranych rund z rzędu' },
-              { id: 'shields', icon: ShieldCheck, label: 'TARCZE', desc: 'Łączna liczba zebranych tarcz ochronnych' },
               { id: 'teamMvp', icon: Swords, label: 'MVP DRUŻYNY', desc: 'Tytuły MVP drużyny przyznawane najlepszym graczom Niebieskich i Czerwonych po zakończeniu meczu' },
-              { id: 'holiday', icon: Snowflake, label: 'ŚWIĄTECZNY', desc: 'Sezonowy ranking edycji świątecznej — wyłącznie gracz #1 otrzymuje ikonę Czapki Mikołaja!' }
+              ...(isHolidayActive
+                ? [{ id: 'holiday', icon: Snowflake, label: 'ŚWIĄTECZNY', desc: 'Sezonowy ranking edycji świątecznej — wyłącznie gracz #1 otrzymuje ikonę Czapki Mikołaja!' }]
+                : []),
+              ...(isEasterActive
+                ? [{ id: 'easter', icon: EasterEggBadge, label: 'WIELKANOCNY', desc: 'Wygrane w trybie Jajko Niespodzianka — wyłącznie gracz #1 otrzymuje odznakę Pisanki!' }]
+                : []),
+              ...(isValentineActive
+                ? [{ id: 'valentine', icon: ValentineHeartBadge, label: 'WALENTYNKOWY', desc: 'Wygrane w trybie Walentynkowe Duety — wyłącznie gracz #1 otrzymuje diamentowe Serce Amora!' }]
+                : [])
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = statsTab === tab.id;
@@ -6651,7 +10357,15 @@ export default function App() {
                   onClick={() => setStatsTab(tab.id as any)}
                   className={`flex-1 min-w-[95px] flex flex-col items-center py-4 gap-1.5 rounded-xl transition-all relative group/tab cursor-pointer ${
                     isActive 
-                      ? (tab.id === 'holiday' ? 'bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 text-white shadow-lg' : 'bg-accent-red text-white shadow-lg')
+                      ? (tab.id === 'holiday'
+                        ? 'bg-gradient-to-r from-red-600 via-yellow-500 to-emerald-600 text-white shadow-lg'
+                        : tab.id === 'hardcore'
+                        ? 'bg-gradient-to-r from-orange-600 to-red-600 text-white shadow-lg shadow-orange-600/30'
+                        : tab.id === 'easter'
+                        ? 'bg-gradient-to-r from-violet-600 via-pink-500 to-amber-400 text-white shadow-lg shadow-violet-500/30'
+                        : tab.id === 'valentine'
+                        ? 'bg-gradient-to-r from-rose-600 via-pink-500 to-amber-300 text-white shadow-lg shadow-rose-500/35'
+                        : 'bg-accent-red text-white shadow-lg')
                       : 'text-text-secondary hover:bg-white/5'
                   }`}
                 >
@@ -6677,46 +10391,93 @@ export default function App() {
           <div className="min-h-[500px] flex flex-col">
             <AnimatePresence mode="wait">
               {statsTab === 'world' && (
-                <motion.section 
-                  key="world"
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.95 }}
-                  className="bg-bg-card border border-border-color rounded-[3rem] overflow-hidden shadow-2xl relative group flex-1"
-                >
-                  <div className="absolute inset-0 bg-linear-to-tr from-accent-red/5 via-transparent to-blue-500/5 opacity-50 group-hover:opacity-100 transition-opacity" />
-                  <div className="absolute -top-24 -left-24 w-64 h-64 bg-accent-red/10 blur-[100px] rounded-full" />
-                  <div className="absolute -bottom-24 -right-24 w-64 h-64 bg-blue-500/10 blur-[100px] rounded-full" />
-                  
-                  <div className="relative p-16 flex flex-col items-center justify-center text-center h-full">
-                    <motion.div 
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="flex items-center gap-4 mb-6"
-                    >
-                      <div className="h-px w-12 bg-accent-red/30" />
-                      <span className="text-[10px] font-black tracking-[0.5em] text-accent-red uppercase">NAJDALSZA OSIĄGNIĘTA RUNDA (TRYB KLASYCZNY)</span>
-                      <div className="h-px w-12 bg-accent-red/30" />
-                    </motion.div>
-
-                    <div className="relative">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 flex-1">
+                  {/* Classic World Record */}
+                  <motion.section 
+                    key="world-classic"
+                    initial={{ opacity: 0, scale: 0.95 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.95 }}
+                    className="bg-bg-card border border-border-color rounded-[2.5rem] overflow-hidden shadow-2xl relative group flex-1"
+                  >
+                    <div className="absolute inset-0 bg-linear-to-tr from-accent-red/5 via-transparent to-blue-500/5 opacity-50 group-hover:opacity-100 transition-opacity" />
+                    <div className="absolute -top-24 -left-24 w-64 h-64 bg-accent-red/10 blur-[100px] rounded-full" />
+                    <div className="absolute -bottom-24 -right-24 w-64 h-64 bg-blue-500/10 blur-[100px] rounded-full" />
+                    
+                    <div className="relative p-10 md:p-12 flex flex-col items-center justify-center text-center h-full">
                       <motion.div 
-                        initial={{ scale: 0.8, opacity: 0 }}
-                        animate={{ scale: 1, opacity: 1 }}
-                        className="text-[14rem] font-black font-mono leading-none tracking-tighter text-white drop-shadow-[0_0_30px_rgba(255,255,255,0.1)] mb-6"
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="flex items-center gap-3 mb-6"
                       >
-                        {globalMaxLevel}
+                        <div className="h-px w-8 bg-accent-red/30" />
+                        <span className="text-[10px] font-black tracking-[0.4em] text-accent-red uppercase">TRYB KLASYCZNY</span>
+                        <div className="h-px w-8 bg-accent-red/30" />
                       </motion.div>
-                      <div className="absolute -left-16 top-1/2 -translate-y-1/2 text-9xl font-thin text-white/5 pointer-events-none">[</div>
-                      <div className="absolute -right-16 top-1/2 -translate-y-1/2 text-9xl font-thin text-white/5 pointer-events-none">]</div>
-                    </div>
 
-                    <div className="bg-neutral-900/50 border border-white/5 px-10 py-4 rounded-2xl backdrop-blur-sm flex flex-col items-center gap-1">
-                      <span className="text-sm font-black italic tracking-[0.2em] text-text-secondary uppercase">REKORD ŚWIATA • TYLKO TRYB KLASYCZNY</span>
-                      <span className="text-[9px] font-bold tracking-widest text-white/30 uppercase">*Rundy z trybu drużynowego nie są wliczane do tego rekordu</span>
+                      <div className="relative">
+                        <motion.div 
+                          initial={{ scale: 0.8, opacity: 0 }}
+                          animate={{ scale: 1, opacity: 1 }}
+                          className="text-[9rem] md:text-[11rem] font-black font-mono leading-none tracking-tighter text-white drop-shadow-[0_0_30px_rgba(255,255,255,0.1)] mb-6"
+                        >
+                          {globalMaxLevel}
+                        </motion.div>
+                        <div className="absolute -left-10 top-1/2 -translate-y-1/2 text-7xl font-thin text-white/5 pointer-events-none">[</div>
+                        <div className="absolute -right-10 top-1/2 -translate-y-1/2 text-7xl font-thin text-white/5 pointer-events-none">]</div>
+                      </div>
+
+                      <div className="bg-neutral-900/50 border border-white/5 px-6 py-4 rounded-2xl backdrop-blur-sm flex flex-col items-center gap-1">
+                        <span className="text-xs font-black italic tracking-[0.2em] text-text-secondary uppercase">REKORD ŚWIATA • KLASYCZNY</span>
+                        <span className="text-[9px] font-bold tracking-widest text-white/30 uppercase">*Najdalsza runda osiągnięta w trybie klasycznym (FFA)</span>
+                      </div>
                     </div>
-                  </div>
-                </motion.section>
+                  </motion.section>
+
+                  {/* Hardcore World Record */}
+                  <motion.section 
+                    key="world-hardcore"
+                    initial={{ opacity: 0, scale: 0.95 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.95 }}
+                    className="bg-bg-card border border-orange-500/30 rounded-[2.5rem] overflow-hidden shadow-2xl relative group flex-1"
+                  >
+                    <div className="absolute inset-0 bg-linear-to-tr from-orange-600/10 via-transparent to-rose-600/10 opacity-60 group-hover:opacity-100 transition-opacity" />
+                    <div className="absolute -top-24 -left-24 w-64 h-64 bg-orange-500/15 blur-[100px] rounded-full" />
+                    <div className="absolute -bottom-24 -right-24 w-64 h-64 bg-red-600/15 blur-[100px] rounded-full" />
+                    
+                    <div className="relative p-10 md:p-12 flex flex-col items-center justify-center text-center h-full">
+                      <motion.div 
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="flex items-center gap-3 mb-6"
+                      >
+                        <div className="h-px w-8 bg-orange-500/40" />
+                        <span className="text-[10px] font-black tracking-[0.4em] text-orange-400 uppercase flex items-center gap-1.5">
+                          <Skull className="w-3.5 h-3.5" /> TRYB HARDCORE
+                        </span>
+                        <div className="h-px w-8 bg-orange-500/40" />
+                      </motion.div>
+
+                      <div className="relative">
+                        <motion.div 
+                          initial={{ scale: 0.8, opacity: 0 }}
+                          animate={{ scale: 1, opacity: 1 }}
+                          className="text-[9rem] md:text-[11rem] font-black font-mono leading-none tracking-tighter text-orange-400 drop-shadow-[0_0_30px_rgba(234,88,12,0.3)] mb-6"
+                        >
+                          {globalHardcoreMaxLevel}
+                        </motion.div>
+                        <div className="absolute -left-10 top-1/2 -translate-y-1/2 text-7xl font-thin text-orange-500/10 pointer-events-none">[</div>
+                        <div className="absolute -right-10 top-1/2 -translate-y-1/2 text-7xl font-thin text-orange-500/10 pointer-events-none">]</div>
+                      </div>
+
+                      <div className="bg-orange-950/30 border border-orange-500/20 px-6 py-4 rounded-2xl backdrop-blur-sm flex flex-col items-center gap-1">
+                        <span className="text-xs font-black italic tracking-[0.2em] text-orange-300 uppercase">REKORD ŚWIATA • HARDCORE</span>
+                        <span className="text-[9px] font-bold tracking-widest text-orange-200/45 uppercase">*Najdalsza runda osiągnięta w trybie Hardcore</span>
+                      </div>
+                    </div>
+                  </motion.section>
+                </div>
               )}
 
               {statsTab !== 'world' && (
@@ -6731,25 +10492,29 @@ export default function App() {
                     <div className="flex items-center justify-between">
                       <span className="text-[12px] font-black tracking-widest uppercase text-text-secondary">
                         {statsTab === 'points' && 'RANKING PUNKTÓW'}
+                        {statsTab === 'hardcore' && 'RANKING PUNKTÓW HARDCORE'}
                         {statsTab === 'rounds' && 'RANKING WYGRANYCH RUND'}
                         {statsTab === 'games' && 'RANKING WYGRANYCH SESJI'}
                         {statsTab === 'masters' && 'RANKING MISTRZÓW'}
                         {statsTab === 'streaks' && 'RANKING SERII'}
-                        {statsTab === 'shields' && 'RANKING TARCOWNIKÓW'}
                         {statsTab === 'teamMvp' && 'RANKING MVP DRUŻYNY'}
                         {statsTab === 'holiday' && `SEZONOWY RANKING ŚWIĄTECZNY (${currentHolidaySeasonId})`}
+                        {statsTab === 'easter' && 'RANKING WYGRANYCH • JAJKO NIESPODZIANKA'}
+                        {statsTab === 'valentine' && 'RANKING WYGRANYCH • WALENTYNKOWE DUETY'}
                       </span>
                       <span className="text-[10px] font-bold text-text-secondary/50 uppercase">TOP 50 GRACZY</span>
                     </div>
                     <p className="text-[11px] font-bold text-text-secondary/40 italic">
                       {statsTab === 'points' && 'Łączna liczba liter odgadniętych we wszystkich słowach.'}
+                      {statsTab === 'hardcore' && 'Punkty zdobyte wyłącznie w trybie Hardcore. Jedyna odznaka Czaszki trafia wyłącznie do lidera #1!'}
                       {statsTab === 'rounds' && 'Ile razy gracz był najszybszy w pojedynczej rundzie.'}
                       {statsTab === 'games' && 'Liczba zwycięstw w całych sesjach gry (najwięcej pkt na koniec).'}
                       {statsTab === 'masters' && 'Liczba odkrytych haseł głównych (tych na samej górze).'}
                       {statsTab === 'streaks' && 'Rekordowa liczba rund wygranych z rzędu przez jednego gracza.'}
-                      {statsTab === 'shields' && 'Łączna liczba tarcz zdobytych we wszystkich grach.'}
                       {statsTab === 'teamMvp' && 'Tytuły MVP drużyny przyznawane najlepszym graczom Niebieskich oraz Czerwonych po zakończeniu każdej gry.'}
                       {statsTab === 'holiday' && 'Punkty zdobyte wyłącznie w trybie „Dzieci vs Grinch” podczas Edycji Świątecznej. Jedyna ikona Czapki Mikołaja trafia wyłącznie do lidera #1!'}
+                      {statsTab === 'easter' && 'Liczba zwycięstw jako ostatni ocalały w trybie wielkanocnym „Jajko Niespodzianka”. Jedyna odznaka Pisanki trafia wyłącznie do lidera #1!'}
+                      {statsTab === 'valentine' && 'Liczba zwycięstw w trybie „Walentynkowe Duety”. Jedyne diamentowe Serce Amora trafia wyłącznie do lidera #1!'}
                     </p>
                   </div>
 
@@ -6778,6 +10543,78 @@ export default function App() {
                       </div>
                     )}
 
+                    {statsTab === 'hardcore' && sortedByHardcore.length > 0 && (
+                      <div className="mb-4 p-4 rounded-2xl bg-gradient-to-r from-orange-950/60 via-red-950/45 to-black/60 border border-orange-500/45 flex items-center justify-between gap-4 shadow-lg shadow-orange-950/30">
+                        <div className="flex items-center gap-3">
+                          <div className="p-2.5 rounded-xl bg-black/50 border border-orange-500/40">
+                            <Skull className="w-7 h-7 text-orange-400 drop-shadow-[0_0_8px_rgba(249,115,22,0.7)]" />
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-black uppercase tracking-widest text-orange-400">
+                              KRÓL HARDCORE (#1 RANKINGU • ODZNAKA CZASZKI)
+                            </div>
+                            <div className="text-xl font-black text-white">
+                              {sortedByHardcore[0][1].displayName || sortedByHardcore[0][0]}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-2xl font-mono font-black text-orange-400">
+                            {sortedByHardcore[0][1].hardcorePoints || 0}
+                          </div>
+                          <div className="text-[9px] font-black uppercase tracking-widest text-orange-200/60">PKT HARDCORE</div>
+                        </div>
+                      </div>
+                    )}
+
+                    {statsTab === 'easter' && sortedByEaster.length > 0 && (
+                      <div className="mb-4 p-4 rounded-2xl bg-gradient-to-r from-violet-950/65 via-pink-950/45 to-amber-950/35 border border-amber-300/50 flex items-center justify-between gap-4 shadow-lg shadow-violet-950/30">
+                        <div className="flex items-center gap-3">
+                          <div className="p-2.5 rounded-xl bg-black/50 border border-amber-300/45">
+                            <EasterEggBadge className="w-7 h-7 drop-shadow-[0_0_8px_rgba(250,204,21,0.7)]" />
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-black uppercase tracking-widest text-amber-300">
+                              KRÓL WIELKANOCY (#1 RANKINGU • ODZNAKA PISANKI)
+                            </div>
+                            <div className="text-xl font-black text-white">
+                              {sortedByEaster[0][1].displayName || sortedByEaster[0][0]}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-2xl font-mono font-black text-amber-300 tabular-nums">
+                            {sortedByEaster[0][1].easterWins || 0}
+                          </div>
+                          <div className="text-[9px] font-black uppercase tracking-widest text-violet-200/70">WYGRANYCH</div>
+                        </div>
+                      </div>
+                    )}
+
+                    {statsTab === 'valentine' && sortedByValentine.length > 0 && (
+                      <div className="mb-4 p-4 rounded-2xl bg-gradient-to-r from-rose-950/75 via-pink-950/55 to-amber-950/35 border border-rose-300/55 flex items-center justify-between gap-4 shadow-lg shadow-rose-950/35">
+                        <div className="flex items-center gap-3">
+                          <div className="p-2.5 rounded-xl bg-black/50 border border-rose-300/50">
+                            <ValentineHeartBadge className="w-7 h-7 drop-shadow-[0_0_8px_rgba(244,63,94,0.8)]" />
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-black uppercase tracking-widest text-rose-300">
+                              KRÓL WALENTYNEK (#1 RANKINGU • SERCE AMORA)
+                            </div>
+                            <div className="text-xl font-black text-white">
+                              {sortedByValentine[0][1].displayName || sortedByValentine[0][0]}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-2xl font-mono font-black text-rose-300 tabular-nums">
+                            {sortedByValentine[0][1].valentineWins || 0}
+                          </div>
+                          <div className="text-[9px] font-black uppercase tracking-widest text-rose-200/70">WYGRANYCH</div>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 gap-3">
                       {(() => {
                         let data: [string, UserStats][] = [];
@@ -6785,11 +10622,11 @@ export default function App() {
                         let valKey: keyof UserStats = "points";
 
                         if (statsTab === 'points') { data = sortedByPoints; colorClass = "text-yellow-500"; valKey = "points"; }
+                        else if (statsTab === 'hardcore') { data = sortedByHardcore; colorClass = "text-orange-400"; valKey = "hardcorePoints"; }
                         else if (statsTab === 'rounds') { data = sortedByRoundWins; colorClass = "text-green-400"; valKey = "roundWins"; }
                         else if (statsTab === 'games') { data = sortedByGameWins; colorClass = "text-blue-400"; valKey = "gameWins"; }
                         else if (statsTab === 'masters') { data = sortedByMaster; colorClass = "text-orange-400"; valKey = "masterWordWins"; }
                         else if (statsTab === 'streaks') { data = sortedByStreaks; colorClass = "text-purple-400"; valKey = "maxStreak"; }
-                        else if (statsTab === 'shields') { data = sortedByShields; colorClass = "text-cyan-400"; valKey = "totalShields"; }
                         else if (statsTab === 'teamMvp') { 
                           data = sortedByTeamMvp.filter(([_, item]) => (item.teamMvp || 0) > 0); 
                           colorClass = "text-amber-400"; 
@@ -6800,6 +10637,16 @@ export default function App() {
                           colorClass = "text-yellow-300";
                           valKey = "holidayPoints";
                         }
+                        else if (statsTab === 'easter') {
+                          data = sortedByEaster;
+                          colorClass = "text-amber-300";
+                          valKey = "easterWins";
+                        }
+                        else if (statsTab === 'valentine') {
+                          data = sortedByValentine;
+                          colorClass = "text-rose-300";
+                          valKey = "valentineWins";
+                        }
 
                         if (data.length === 0) return (
                           <div className="py-24 text-center opacity-30 text-sm font-black uppercase tracking-widest">
@@ -6807,7 +10654,13 @@ export default function App() {
                               ? 'BRAK DANYCH (ZAGRAJ I WYGRAJ MECZ DRUŻYNOWY)'
                               : statsTab === 'holiday'
                                 ? 'BRAK DANYCH SEZONOWYCH (ZAGRAJ W EDYCJI ŚWIĄTECZNEJ)'
-                                : 'BRAK DANYCH'}
+                                : statsTab === 'hardcore'
+                                  ? 'BRAK DANYCH (ZAGRAJ W TRYBIE HARDCORE)'
+                                  : statsTab === 'easter'
+                                    ? 'BRAK DANYCH (WYGRAJ W TRYBIE JAJKO NIESPODZIANKA)'
+                                    : statsTab === 'valentine'
+                                      ? 'BRAK DANYCH (WYGRAJ W TRYBIE WALENTYNKOWE DUETY)'
+                                      : 'BRAK DANYCH'}
                           </div>
                         );
 
@@ -6820,7 +10673,13 @@ export default function App() {
                             className={`flex items-center justify-between p-4 rounded-xl border transition-all group ${
                               statsTab === 'holiday' && idx === 0
                                 ? 'bg-gradient-to-r from-red-950/55 via-emerald-950/55 to-black/60 border-yellow-400/50 shadow-[0_0_20px_rgba(250,204,21,0.18)]'
-                                : 'bg-bg-main/40 border-white/5 hover:border-white/10'
+                                : statsTab === 'hardcore' && idx === 0
+                                  ? 'bg-gradient-to-r from-orange-950/60 via-red-950/45 to-black/60 border-orange-500/55 shadow-[0_0_20px_rgba(249,115,22,0.2)]'
+                                  : statsTab === 'easter' && idx === 0
+                                    ? 'bg-gradient-to-r from-violet-950/65 via-pink-950/45 to-amber-950/35 border-amber-300/55 shadow-[0_0_20px_rgba(192,132,252,0.22)]'
+                                    : statsTab === 'valentine' && idx === 0
+                                      ? 'bg-gradient-to-r from-rose-950/75 via-pink-950/55 to-amber-950/35 border-rose-300/60 shadow-[0_0_20px_rgba(244,63,94,0.25)]'
+                                      : 'bg-bg-main/40 border-white/5 hover:border-white/10'
                             }`}
                           >
                             <div className="flex items-center gap-6">
@@ -6828,6 +10687,12 @@ export default function App() {
                               <div className="flex items-center gap-3">
                                 {statsTab === 'holiday' && idx === 0 && (
                                   <SantaHatBadge className="w-6 h-6 shrink-0" />
+                                )}
+                                {statsTab === 'easter' && idx === 0 && (
+                                  <EasterEggBadge className="w-6 h-6 shrink-0" />
+                                )}
+                                {statsTab === 'valentine' && idx === 0 && (
+                                  <ValentineHeartBadge className="w-6 h-6 shrink-0" />
                                 )}
                                 <UserBadges username={key} size="w-5 h-5" />
                                 <div className="flex flex-col">
@@ -6852,13 +10717,15 @@ export default function App() {
                               </span>
                               <span className="text-[8px] font-black text-text-secondary/30 uppercase tracking-widest">
                                 {statsTab === 'points' && 'PKT'}
+                                {statsTab === 'hardcore' && 'PKT HARDCORE'}
                                 {statsTab === 'rounds' && 'RUND'}
                                 {statsTab === 'games' && 'WYGRANYCH'}
                                 {statsTab === 'masters' && 'MISTRZOSTW'}
                                 {statsTab === 'streaks' && 'SERIA'}
-                                {statsTab === 'shields' && 'TARCZ'}
                                 {statsTab === 'teamMvp' && 'TYTUŁÓW MVP'}
                                 {statsTab === 'holiday' && 'PKT ŚWIĄT'}
+                                {statsTab === 'easter' && 'WYGRANYCH'}
+                                {statsTab === 'valentine' && 'WYGRANYCH'}
                               </span>
                             </div>
                           </motion.div>
@@ -7019,7 +10886,7 @@ export default function App() {
                 <div className="bg-yellow-500/15 border border-yellow-400/40 rounded-xl px-3 py-2 text-[10px] font-black uppercase tracking-wider text-yellow-200 flex items-center justify-center gap-2 flex-wrap">
                   <Gift className="w-3.5 h-3.5 text-yellow-300" />
                   <span>
-                    PREZENTY PRZECHODZĄCE NA START RUNDY {teamRound + 1} (10s + 50% LITER):
+                    PREZENTY PRZECHODZĄCE NA START RUNDY {teamRound + 1} (15s + 50% LITER):
                   </span>
                   {pendingHolidayPresents.filter(t => t === 'children').length > 0 && (
                     <span className="bg-red-600/40 border border-red-400/50 text-red-200 px-2 py-0.5 rounded-full">
@@ -7394,6 +11261,7 @@ export default function App() {
               <button 
                 onClick={() => {
                   setGameState('lobby');
+                  setLobbyView('mode');
                   setFoundWords([]);
                   setShowRoundWords(false);
                   setSessionScores({});
@@ -7424,6 +11292,8 @@ export default function App() {
                   setActiveSnowflakes([]);
                   activeSnowflakesRef.current = [];
                   nextSnowflakeSpawnAtRef.current = 0;
+                  setHolidayFrozenRopes({ children: 0, grinch: 0 });
+                  holidayFrozenRopesRef.current = { children: 0, grinch: 0 };
                   setHolidaySnowFrozenWords([]);
                   holidaySnowFrozenWordsRef.current = [];
                   setHolidayRoundMvps({ children: null, grinch: null });
@@ -7991,6 +11861,7 @@ export default function App() {
               <button 
                 onClick={() => {
                   setGameState('lobby');
+                  setLobbyView('mode');
                   setFoundWords([]);
                   setShowRoundWords(false);
                   setSessionScores({});
@@ -8032,11 +11903,743 @@ export default function App() {
       );
     }
 
+    // EASTER MODE SUMMARY VIEW (JAJKO NIESPODZIANKA)
+    if (gameMode === 'easter') {
+      const roundContributors = foundWords.reduce((acc, fw) => {
+        acc[fw.user] = (acc[fw.user] || 0) + (fw.points || fw.word.length);
+        return acc;
+      }, {} as Record<string, number>);
+      const sortedRound = (Object.entries(roundContributors) as [string, number][]).sort((a, b) => b[1] - a[1]);
+      const sortedGlobal = (Object.entries(sessionScores) as [string, number][]).sort((a, b) => b[1] - a[1]);
+
+      return (
+        <div className="min-h-screen bg-bg-main text-text-primary font-sans flex flex-col items-center p-4 pt-12 pb-16 relative overflow-y-auto custom-scrollbar">
+          <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[680px] h-[340px] bg-gradient-to-r from-violet-600/20 via-pink-500/15 to-amber-400/20 rounded-full blur-3xl pointer-events-none" />
+
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="max-w-5xl w-full flex flex-col items-center z-10"
+          >
+            {/* Header */}
+            <div className="flex flex-col items-center text-center mb-6">
+              {easterMatchWinner ? (
+                <>
+                  <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-violet-600 to-amber-500 border-2 border-amber-300 flex items-center justify-center mb-3 shadow-[0_0_30px_rgba(250,204,21,0.45)]">
+                    <Trophy className="w-10 h-10 text-white drop-shadow" />
+                  </div>
+                  <h2 className="text-4xl md:text-5xl font-black italic tracking-tighter text-amber-300 uppercase drop-shadow-[0_0_20px_rgba(192,132,252,0.6)]">
+                    🏆 ZWYCIĘZCA: {easterMatchWinner}
+                  </h2>
+                  <p className="text-violet-200 font-bold tracking-widest text-xs uppercase mt-1">
+                    OSTATNI OCALAŁY W JAJKU NIESPODZIANCE • RUNDA {teamRound}
+                  </p>
+                  {easterEggOrigin && (
+                    <div className="mt-3 px-4 py-2 rounded-xl bg-violet-950/65 border border-amber-300/35 text-xs font-bold text-amber-100 max-w-2xl">
+                      {easterEggOrigin.reason === 'found_word' && (
+                        <span>🥚 Jajko w 1. rundzie zdobył <strong className="text-amber-300">{easterEggOrigin.recipient}</strong>, bo odnalazł ukryte hasło <strong className="text-white font-mono">"{easterEggOrigin.word}"</strong>.</span>
+                      )}
+                      {easterEggOrigin.reason === 'round1_leader' && (
+                        <span>👑 Jajko w 1. rundzie otrzymał <strong className="text-amber-300">{easterEggOrigin.recipient}</strong>, bo nikt go nie znalazł i był liderem punktowym ({easterEggOrigin.points} pkt).</span>
+                      )}
+                      {easterEggOrigin.reason === 'tie_draw' && (
+                        <span>🎲 Jajko w 1. rundzie otrzymał <strong className="text-amber-300">{easterEggOrigin.recipient}</strong> po losowaniu liderów ({easterEggOrigin.tiedPlayers?.join(' vs ')} • po {easterEggOrigin.points} pkt).</span>
+                      )}
+                      {easterEggOrigin.reason === 'zero_draw' && (
+                        <span>🎲 Jajko w 1. rundzie otrzymał <strong className="text-amber-300">{easterEggOrigin.recipient}</strong> z losowania (nikt nie trafił jajka ani hasła).</span>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="w-16 h-16 rounded-2xl bg-violet-600/30 border-2 border-amber-300/60 flex items-center justify-center mb-3 shadow-[0_0_25px_rgba(192,132,252,0.4)]">
+                    <EasterEggBadge className="w-9 h-9" />
+                  </div>
+                  <h2 className="text-3xl md:text-4xl font-black italic tracking-tighter text-white uppercase">
+                    {teamRound === 1 ? 'KONIEC 1. RUNDY — POLOWANIE ZAKOŃCZONE' : `RUNDA ${teamRound} UKOŃCZONA!`}
+                  </h2>
+                  {teamRound === 1 ? (
+                    <div className="mt-2 flex flex-col items-center gap-1.5">
+                      <p className="text-amber-300 font-black tracking-widest text-xs uppercase">
+                        {easterEggOrigin?.reason === 'found_word'
+                          ? `🥚 ${easterEggOrigin.recipient} DOSTAŁ JAJKO (ODNALAZŁ "${easterEggOrigin.word}") — ZA CHWILĘ WYBIERZE CEL (!cel)`
+                          : easterEggOrigin?.reason === 'round1_leader'
+                            ? `👑 ${easterEggOrigin.recipient} DOSTAŁ JAJKO (LIDER PUNKTOWY RUNDY 1: ${easterEggOrigin.points} PKT) — WYBIERZE CEL (!cel)`
+                            : easterEggOrigin?.reason === 'tie_draw'
+                              ? `🎲 ${easterEggOrigin.recipient} DOSTAŁ JAJKO (WYLOSOWANY Z REMISU LIDERÓW) — WYBIERZE CEL (!cel)`
+                              : easterEggOrigin?.reason === 'zero_draw'
+                                ? `🎲 ${easterEggOrigin.recipient} DOSTAŁ JAJKO (LOSOWANIE UCZESTNIKÓW) — WYBIERZE CEL (!cel)`
+                                : `🥚 POSIADACZ JAJKA: ${easterEggFinder || easterAlivePlayers[0] || 'BRAK'} — ZA CHWILĘ WYBIERZE CEL (!cel)`}
+                      </p>
+                      {easterEggOrigin?.reason === 'tie_draw' && (
+                        <p className="text-[11px] font-bold text-violet-100 bg-violet-950/65 border border-amber-300/30 px-3.5 py-1.5 rounded-xl">
+                          Nikt nie trafił jajka • Remis na 1. miejscu ({easterEggOrigin.tiedPlayers?.join(' vs ')} • po {easterEggOrigin.points} pkt) → wylosowano: {easterEggOrigin.recipient}!
+                        </p>
+                      )}
+                      {easterEggOrigin?.reason === 'round1_leader' && (
+                        <p className="text-[11px] font-bold text-violet-100 bg-violet-950/65 border border-amber-300/30 px-3.5 py-1.5 rounded-xl">
+                          Nikt nie odgadł słowa z jajkiem — nagroda trafia automatycznie do lidera punktowego Rundy 1.
+                        </p>
+                      )}
+                      {easterEggOrigin?.reason === 'zero_draw' && (
+                        <p className="text-[11px] font-bold text-violet-100 bg-violet-950/65 border border-amber-300/30 px-3.5 py-1.5 rounded-xl">
+                          Nikt nie odgadł jajka ani żadnego hasła w Rundzie 1 — wylosowano uczestnika z listy.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-emerald-300 font-black tracking-widest text-xs uppercase mt-1.5 tabular-nums">
+                      💣 BOMBA NADAL TYKA U: {easterEggHolder || '-'} ({easterEggTimeLeft}s) • OCALALI: {easterAlivePlayers.length}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Survivors & Eliminated Strip */}
+            <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+              <div className="bg-bg-card border border-emerald-400/30 rounded-2xl p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-black uppercase tracking-widest text-emerald-300">
+                    💚 OCALALI GRACZE ({easterAlivePlayers.length})
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {easterAlivePlayers.map((player, idx) => {
+                    const isHolder = easterEggHolder && player.toLowerCase() === easterEggHolder.toLowerCase();
+                    return (
+                      <span
+                        key={player}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 ${
+                          isHolder
+                            ? 'bg-amber-400/20 border-amber-300 text-amber-200'
+                            : 'bg-emerald-950/35 border-emerald-400/25 text-white'
+                        }`}
+                      >
+                        <span className="font-mono text-[10px] text-emerald-300 tabular-nums">#{idx + 1}</span>
+                        <span>{player}</span>
+                        {isHolder && <span>💣</span>}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="bg-bg-card border border-lime-400/25 rounded-2xl p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-black uppercase tracking-widest text-lime-300">
+                    🤢 ZAKISZENI / WYELIMINOWANI ({easterEliminatedPlayers.length})
+                  </span>
+                </div>
+                {easterEliminatedPlayers.length === 0 ? (
+                  <p className="text-xs text-white/40 italic">Nikt jeszcze nie eksplodował!</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {easterEliminatedPlayers.map((elim) => (
+                      <span
+                        key={`${elim.username}-${elim.round}`}
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-lime-950/40 border border-lime-500/30 text-lime-200 line-through decoration-lime-400/70"
+                      >
+                        💥 {elim.username} (R{elim.round})
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Scoreboards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 w-full mb-6">
+              <div className="bg-bg-card border border-border-color rounded-2xl overflow-hidden shadow-2xl flex flex-col">
+                <div className="p-5 bg-neutral-900/50 border-b border-border-color flex justify-between items-center">
+                  <span className="text-xs font-black tracking-widest uppercase text-text-secondary">WYNIK RUNDY {teamRound}</span>
+                  <span className="text-xs font-black text-amber-300 tabular-nums">{foundWords.length}/{possibleAnswers.length} SŁÓW</span>
+                </div>
+                <div className="max-h-[240px] min-h-[140px] overflow-y-auto p-4 space-y-2 custom-scrollbar">
+                  {sortedRound.length > 0 ? (
+                    sortedRound.map(([user, points], index) => (
+                      <div key={user} className="flex items-center justify-between bg-bg-main/50 p-3 rounded-xl border border-border-color">
+                        <div className="flex items-center gap-3">
+                          <span className={`w-6 text-[10px] font-black tabular-nums ${index === 0 ? 'text-yellow-400' : 'text-text-secondary'}`}>#{index + 1}</span>
+                          <UserBadges username={user} size="w-3.5 h-3.5" />
+                          <span className="font-bold text-sm">{user}</span>
+                        </div>
+                        <span className="font-black text-amber-300 text-sm tabular-nums">+{points}</span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="py-10 text-center opacity-30 text-[10px] font-black uppercase tracking-widest">Brak haseł</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-bg-card border border-border-color rounded-2xl overflow-hidden shadow-2xl flex flex-col">
+                <div className="p-5 bg-violet-950/35 border-b border-border-color flex justify-between items-center">
+                  <span className="text-xs font-black tracking-widest uppercase text-violet-300">KLASYFIKACJA SESJI</span>
+                  <EasterEggBadge className="w-4 h-4" />
+                </div>
+                <div className="max-h-[240px] min-h-[140px] overflow-y-auto p-4 space-y-2 custom-scrollbar">
+                  {sortedGlobal.length > 0 ? (
+                    sortedGlobal.map(([user, points], index) => (
+                      <div key={`${user}-global`} className="flex items-center justify-between bg-bg-main/50 p-3 rounded-xl border border-violet-400/15">
+                        <div className="flex items-center gap-3">
+                          <span className={`w-6 text-[10px] font-black tabular-nums ${index === 0 ? 'text-yellow-400' : 'text-text-secondary'}`}>#{index + 1}</span>
+                          <UserBadges username={user} size="w-3.5 h-3.5" />
+                          <span className="font-bold text-sm">{user}</span>
+                        </div>
+                        <span className="font-black text-violet-300 text-sm tabular-nums">{points} pkt</span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="py-10 text-center opacity-30 text-[10px] font-black uppercase tracking-widest">Brak punktów</div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Word Breakdown Toggle */}
+            <div className="w-full max-w-4xl mb-6 space-y-3">
+              <button
+                onClick={() => setShowRoundWords(!showRoundWords)}
+                className="w-full bg-white/5 border border-white/10 hover:bg-white/10 text-white py-3 rounded-xl font-bold tracking-widest uppercase transition-all flex items-center justify-center gap-2 text-xs cursor-pointer"
+              >
+                <Lightbulb className={`w-4 h-4 ${showRoundWords ? 'text-yellow-400' : 'text-text-secondary'}`} />
+                {showRoundWords ? 'UKRYJ HASŁA RUNDY' : 'POKAŻ HASŁA RUNDY'}
+              </button>
+
+              {showRoundWords && (
+                <div className="bg-bg-card border border-border-color p-5 rounded-2xl grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                  {possibleAnswers.map(word => {
+                    const found = foundWords.find(fw => fw.word === word);
+                    const wasEgg = teamRound === 1 && easterHiddenEggWord === word;
+                    return (
+                      <div
+                        key={word}
+                        className={`p-2.5 rounded-xl border flex flex-col items-center justify-between min-h-[64px] ${
+                          wasEgg
+                            ? 'bg-amber-500/15 border-amber-300/70 text-amber-200'
+                            : found
+                              ? 'bg-violet-900/35 border-violet-400/50 text-white'
+                              : 'bg-white/5 border-white/10 text-white/40'
+                        }`}
+                      >
+                        <span className="text-xs font-black font-mono">
+                          {wasEgg ? `🥚 ${word}` : word}
+                        </span>
+                        <span className="text-[9px] font-bold truncate max-w-full opacity-80">
+                          {found ? found.user : 'NIEODKRYTE'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Action Buttons */}
+            <div className="w-full max-w-xl space-y-3">
+              {!easterMatchWinner ? (
+                <button
+                  onClick={nextEasterRound}
+                  className="w-full bg-gradient-to-r from-violet-600 via-fuchsia-600 to-amber-500 hover:brightness-110 text-white py-4 rounded-xl font-black tracking-[0.2em] uppercase transition-all shadow-[0_0_25px_rgba(192,132,252,0.4)] active:scale-95 flex items-center justify-center gap-3 text-sm cursor-pointer"
+                >
+                  <FastForward className="w-5 h-5 text-amber-200" />
+                  {teamRound === 1
+                    ? 'WYBIERZ CEL BOMBY (!cel) ➔'
+                    : `NASTĘPNA RUNDA ${teamRound + 1} (BOMBA TYKA DALEJ ➔)`}
+                </button>
+              ) : (
+                <button
+                  disabled={!isConnected || teamLobbyPlayers.length < 2}
+                  onClick={startEasterGame}
+                  className={`w-full py-4 rounded-xl font-black tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2 text-sm ${
+                    isConnected && teamLobbyPlayers.length >= 2
+                      ? 'bg-gradient-to-r from-violet-600 via-fuchsia-600 to-amber-500 hover:brightness-110 text-white cursor-pointer'
+                      : 'bg-neutral-800 text-neutral-600 opacity-50 cursor-not-allowed'
+                  }`}
+                >
+                  <EasterEggBadge className="w-5 h-5" />
+                  <span>{isConnected ? 'ZAGRAJ JESZCZE RAZ' : 'POŁĄCZ BOTA Z TWITCH, ABY ZAGRAĆ'}</span>
+                </button>
+              )}
+
+              <button
+                onClick={() => {
+                  setGameState('lobby');
+                  setLobbyView('mode');
+                  setFoundWords([]);
+                  setShowRoundWords(false);
+                  setSessionScores({});
+                  setLevelIndex(0);
+                  setTimeLeft(INITIAL_TIME);
+                  setHints({});
+                  setTeamRound(1);
+                  teamRoundRef.current = 1;
+                  setEasterAlivePlayers([]);
+                  easterAlivePlayersRef.current = [];
+                  setEasterEliminatedPlayers([]);
+                  easterEliminatedPlayersRef.current = [];
+                  setEasterHiddenEggWord(null);
+                  easterHiddenEggWordRef.current = null;
+                  setEasterEggFinder(null);
+                  easterEggFinderRef.current = null;
+                  setEasterEggOrigin(null);
+                  easterEggOriginRef.current = null;
+                  setEasterEggHolder(null);
+                  easterEggHolderRef.current = null;
+                  setEasterEggTimeLeft(EASTER_EGG_MAX_TIME);
+                  easterEggTimeLeftRef.current = EASTER_EGG_MAX_TIME;
+                  setEasterMatchWinner(null);
+                  easterMatchWinnerRef.current = null;
+                  setEasterLastEvent(null);
+                  matchEndingRef.current = false;
+                }}
+                className="w-full bg-white/5 hover:bg-white/10 text-white border border-white/10 py-3.5 rounded-xl font-black tracking-widest text-xs uppercase transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Users className="w-4 h-4 text-amber-300" />
+                POWRÓT DO LOBBY TRYBU
+              </button>
+
+              <button
+                onClick={exitToLobby}
+                className="w-full bg-neutral-800 hover:bg-neutral-700 text-white/60 hover:text-white py-3 rounded-xl font-bold tracking-widest text-[10px] uppercase transition-all cursor-pointer"
+              >
+                MENU GŁÓWNE
+              </button>
+            </div>
+          </motion.div>
+          {renderGlobalOverlays()}
+        </div>
+      );
+    }
+
+
+    // VALENTINE MODE SUMMARY VIEW (WALENTYNKOWE DUETY)
+    if (gameMode === 'valentine') {
+      const alivePairs = valentinePairs.filter(p => p.alive);
+      const roundContributors = foundWords.reduce((acc, fw) => {
+        acc[fw.user] = (acc[fw.user] || 0) + (fw.points || fw.word.length);
+        return acc;
+      }, {} as Record<string, number>);
+      const sortedRound = (Object.entries(roundContributors) as [string, number][]).sort((a, b) => b[1] - a[1]);
+      const sortedGlobal = (Object.entries(sessionScores) as [string, number][]).sort((a, b) => b[1] - a[1]);
+
+      return (
+        <div className="min-h-screen bg-bg-main text-text-primary font-sans flex flex-col items-center p-4 pt-12 pb-16 relative overflow-y-auto custom-scrollbar">
+          <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[680px] h-[340px] bg-gradient-to-r from-rose-600/20 via-pink-500/15 to-amber-300/15 rounded-full blur-3xl pointer-events-none" />
+
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="max-w-5xl w-full flex flex-col items-center z-10"
+          >
+            {/* Header */}
+            <div className="flex flex-col items-center text-center mb-6">
+              {valentineWinner ? (
+                <>
+                  {valentineWinner.type === 'pair' && valentineWinner.pair ? (
+                    <>
+                      <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-rose-600 to-amber-400 border-2 border-amber-200 flex items-center justify-center mb-3 shadow-[0_0_32px_rgba(244,63,94,0.55)]">
+                        <ValentineHeartBadge className="w-11 h-11 valentine-heartbeat" />
+                      </div>
+                      <h2 className="text-3xl md:text-5xl font-black italic tracking-tighter text-amber-200 uppercase drop-shadow-[0_0_20px_rgba(244,63,94,0.6)]">
+                        💘 ZWYCIĘSKA PARA: {valentineWinner.pair.player1} ❤️ {valentineWinner.pair.player2}!
+                      </h2>
+                      <p className="text-rose-200 font-bold tracking-widest text-xs uppercase mt-1.5">
+                        OSTATNIA PRZETRWANA PARA • PULS {valentineWinner.pair.pulse}% • RUNDA {teamRound}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-red-950 to-rose-900 border-2 border-red-400/70 flex items-center justify-center mb-3 shadow-[0_0_32px_rgba(239,68,68,0.45)] text-4xl">
+                        💔
+                      </div>
+                      <h2 className="text-3xl md:text-5xl font-black italic tracking-tighter text-red-300 uppercase drop-shadow-[0_0_20px_rgba(239,68,68,0.5)]">
+                        💔 NIKT NIE WYGRAŁ GRY!
+                      </h2>
+                      <p className="text-rose-200 font-bold tracking-widest text-xs uppercase mt-1.5">
+                        WSZYSTKIE PARY ROZPADŁY SIĘ DO 0% PULSU • RUNDA {teamRound}
+                      </p>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="w-16 h-16 rounded-2xl bg-rose-600/30 border-2 border-rose-300/60 flex items-center justify-center mb-3 shadow-[0_0_25px_rgba(244,63,94,0.4)]">
+                    <ValentineHeartBadge className="w-9 h-9 valentine-heartbeat" />
+                  </div>
+                  <h2 className="text-3xl md:text-4xl font-black italic tracking-tighter text-white uppercase">
+                    PODSUMOWANIE RUNDY {teamRound} — PULS PAR
+                  </h2>
+                  <p className="text-rose-200 font-black tracking-widest text-xs uppercase mt-1.5">
+                    POZOSTAŁO AKTYWNYCH PAR: {alivePairs.length} • W RUNDZIE {teamRound + 1} ODPOWIADA {(teamRound + 1) % 2 === 1 ? 'PARTNER #1' : 'PARTNER #2'}
+                  </p>
+                </>
+              )}
+            </div>
+
+            {/* Pairs Pulse Status Cards */}
+            <div className="w-full space-y-3 mb-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {valentinePairs.map((pair, idx) => {
+                  const justBrokeUp = !pair.alive && pair.eliminatedRound === teamRound;
+                  const delta = pair.lastRoundPulseDelta ?? 0;
+                  const answeredPartner = pair.lastRoundResponder || (teamRound % 2 === 1 ? pair.player1 : pair.player2);
+                  const clampedPulse = Math.max(0, Math.min(100, pair.pulse));
+                  // Higher pulse % -> faster heartbeat (100% = 0.38s, 50% = 1.09s, 10% = 1.66s)
+                  const beatDurationSec = (1.8 - (clampedPulse / 100) * 1.42).toFixed(2);
+                  const pulseColor =
+                    !pair.alive
+                      ? 'bg-neutral-700'
+                      : pair.pulse >= 70
+                        ? 'bg-gradient-to-r from-emerald-500 to-rose-400'
+                        : pair.pulse >= 35
+                          ? 'bg-gradient-to-r from-rose-500 to-pink-400'
+                          : 'bg-gradient-to-r from-red-600 to-orange-500 animate-pulse';
+
+                  return (
+                    <div
+                      key={pair.id}
+                      className={`p-4 rounded-2xl border transition-all ${
+                        justBrokeUp
+                          ? 'bg-red-950/55 border-red-400/65 shadow-[0_0_24px_rgba(239,68,68,0.28)]'
+                          : !pair.alive
+                            ? 'bg-black/40 border-white/10 opacity-60'
+                            : 'bg-bg-card/95 border-rose-400/45 shadow-xl'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3 mb-2.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/40 text-[10px] font-black font-mono text-rose-200 shrink-0">
+                            PARA #{idx + 1}
+                          </span>
+                          <div className="flex flex-col min-w-0">
+                            <span className="font-black text-sm text-white truncate">
+                              {pair.player1} <span className="text-rose-400">{pair.alive ? '❤️' : '💔'}</span> {pair.player2}
+                            </span>
+                            <span className="text-[10px] font-mono font-bold text-amber-200/80 truncate">
+                              {pair.score} PKT ({pair.player1}: {pair.player1Score} • {pair.player2}: {pair.player2Score})
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Beating Heart + % Badge (faster beat = higher %) */}
+                        <div
+                          className={`px-3 py-1.5 rounded-xl border flex items-center gap-2 shrink-0 ${
+                            pair.alive
+                              ? 'bg-rose-950/75 border-rose-400/50 shadow-[0_0_16px_rgba(244,63,94,0.28)]'
+                              : 'bg-red-950/70 border-red-500/45'
+                          }`}
+                          title={pair.alive ? `Bicie serca: ${pair.pulse}% (${beatDurationSec}s / uderzenie)` : 'Puls spadł do 0% — rozstanie'}
+                        >
+                          {pair.alive ? (
+                            <Heart
+                              className="w-6 h-6 text-rose-400 fill-rose-500 drop-shadow-[0_0_10px_rgba(244,63,94,0.85)] valentine-pulse-heart"
+                              style={{ animationDuration: `${beatDurationSec}s` }}
+                            />
+                          ) : (
+                            <span className="text-lg leading-none">💔</span>
+                          )}
+                          <span className={`font-mono font-black text-lg tabular-nums ${
+                            !pair.alive
+                              ? 'text-red-300'
+                              : pair.pulse >= 70
+                                ? 'text-emerald-300'
+                                : pair.pulse >= 35
+                                  ? 'text-rose-200'
+                                  : 'text-orange-300'
+                          }`}>
+                            {clampedPulse}%
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Heartbeat Pulse Bar */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-black uppercase">
+                          <span className={pair.alive ? 'text-rose-200/85' : 'text-red-300'}>
+                            {pair.alive ? `PULS PO RUNDZIE ${teamRound}` : `ROZSTANIE (0% — RUNDA ${pair.eliminatedRound})`}
+                          </span>
+                          {(pair.alive || justBrokeUp) && (
+                            <span className={`font-mono text-[10px] px-2 py-0.5 rounded border ${
+                              pair.lastRoundMissedPenalty
+                                ? 'bg-red-500/25 border-red-400/50 text-red-200'
+                                : delta > 0
+                                  ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                                  : 'bg-white/10 border-white/15 text-white/70'
+                            }`}>
+                              {pair.lastRoundMissedPenalty
+                                ? `${answeredPartner}: BRAK SŁOWA (-20%)`
+                                : `${answeredPartner}: +${delta}% (${pair.lastRoundWords || 0} sł.)`}
+                            </span>
+                          )}
+                        </div>
+                        <div className="w-full h-3 bg-black/60 rounded-full overflow-hidden border border-white/10">
+                          <div
+                            className={`h-full transition-all duration-500 ${pulseColor}`}
+                            style={{ width: `${clampedPulse}%` }}
+                          />
+                        </div>
+                        {justBrokeUp && (() => {
+                          const p1IsNewAmor = Boolean(
+                            valentineAmor &&
+                            valentineAmor.promotedFromRound === teamRound &&
+                            pair.player1.toLowerCase() === valentineAmor.username.toLowerCase()
+                          );
+                          const p2IsNewAmor = Boolean(
+                            valentineAmor &&
+                            valentineAmor.promotedFromRound === teamRound &&
+                            pair.player2.toLowerCase() === valentineAmor.username.toLowerCase()
+                          );
+                          if (p1IsNewAmor || p2IsNewAmor) {
+                            const newAmorName = p1IsNewAmor ? pair.player1 : pair.player2;
+                            const newBachelorName = p1IsNewAmor ? pair.player2 : pair.player1;
+                            return (
+                              <p className="text-[10px] font-black text-pink-200 uppercase tracking-wider pt-0.5">
+                                💘 {newAmorName} zostaje nowym AMOREM, a {newBachelorName} staje się Kawalerem!
+                              </p>
+                            );
+                          }
+                          return (
+                            <p className="text-[10px] font-black text-amber-200 uppercase tracking-wider pt-0.5">
+                              ➡️ {pair.player1} i {pair.player2} stają się Kawalerami na własnych kontach!
+                            </p>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Amor Panel */}
+              {valentineAmor && (
+                <div className={`bg-gradient-to-r from-pink-950/60 via-bg-card/95 to-amber-950/45 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 ${
+                  valentineAmor.promotedFromRound === teamRound
+                    ? 'border-2 border-amber-300/80 shadow-[0_0_24px_rgba(251,191,36,0.28)]'
+                    : 'border border-pink-400/45'
+                }`}>
+                  <div className="flex items-center gap-3">
+                    <span className="px-2.5 py-1 rounded-xl bg-pink-500/25 border border-pink-300/50 text-xs font-black uppercase text-pink-100">
+                      💘 AMOR
+                    </span>
+                    <div className="flex flex-col">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-black text-sm text-white">{valentineAmor.username}</span>
+                        {valentineAmor.promotedFromRound === teamRound && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-400/25 border border-amber-300/60 text-[9px] font-black uppercase text-amber-200">
+                            ✨ NOWY AMOR (WYLOSOWANY PO RUNDZIE {teamRound})
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-pink-200/80 font-bold uppercase">
+                        Strzały (!arrow): {valentineAmor.arrows} • Postęp do strzały: {valentineAmor.chargeWords}/2 słów
+                      </span>
+                    </div>
+                  </div>
+                  <span className="font-mono font-black text-base text-amber-200">{valentineAmor.score} pkt</span>
+                </div>
+              )}
+
+              {/* Kawalerowie Panel */}
+              {valentineBachelors.length > 0 && (
+                <div className="bg-bg-card/90 border border-amber-300/35 rounded-2xl p-4">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-black uppercase tracking-widest text-amber-200">
+                      🏹 KAWALEROWIE ({valentineBachelors.length}) — GRAJĄ NA WŁASNE KONTA (BEZ PÓL AMORA)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[...valentineBachelors]
+                      .sort((a, b) => b.score - a.score)
+                      .map((b) => (
+                        <div
+                          key={b.username}
+                          className="px-3 py-1.5 rounded-xl bg-amber-950/35 border border-amber-300/35 text-xs font-bold text-white flex items-center gap-2"
+                        >
+                          <span>💔</span>
+                          <span>{b.username}</span>
+                          {b.divorcedFromRound && (
+                            <span className="text-[9px] text-rose-300 font-black uppercase">(ROZWÓD R{b.divorcedFromRound})</span>
+                          )}
+                          <span className="font-mono font-black text-amber-200">{b.score} pkt</span>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Round & Session Scoreboards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 w-full mb-6">
+              <div className="bg-bg-card border border-border-color rounded-2xl overflow-hidden shadow-2xl flex flex-col">
+                <div className="p-5 bg-neutral-900/50 border-b border-border-color flex justify-between items-center">
+                  <span className="text-xs font-black tracking-widest uppercase text-text-secondary">WYNIK RUNDY {teamRound}</span>
+                  <span className="text-xs font-black text-rose-300 tabular-nums">{foundWords.length}/{possibleAnswers.length} SŁÓW</span>
+                </div>
+                <div className="max-h-[220px] min-h-[120px] overflow-y-auto p-4 space-y-2 custom-scrollbar">
+                  {sortedRound.length > 0 ? (
+                    sortedRound.map(([user, points], index) => (
+                      <div key={user} className="flex items-center justify-between bg-bg-main/50 p-3 rounded-xl border border-border-color">
+                        <div className="flex items-center gap-3">
+                          <span className={`w-6 text-[10px] font-black tabular-nums ${index === 0 ? 'text-yellow-400' : 'text-text-secondary'}`}>#{index + 1}</span>
+                          <UserBadges username={user} size="w-3.5 h-3.5" />
+                          <span className="font-bold text-sm">{user}</span>
+                        </div>
+                        <span className="font-black text-rose-300 text-sm tabular-nums">+{points}</span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="py-10 text-center opacity-30 text-[10px] font-black uppercase tracking-widest">Brak haseł</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-bg-card border border-border-color rounded-2xl overflow-hidden shadow-2xl flex flex-col">
+                <div className="p-5 bg-rose-950/35 border-b border-border-color flex justify-between items-center">
+                  <span className="text-xs font-black tracking-widest uppercase text-rose-300">KLASYFIKACJA INDYWIDUALNA</span>
+                  <ValentineHeartBadge className="w-4 h-4" />
+                </div>
+                <div className="max-h-[220px] min-h-[120px] overflow-y-auto p-4 space-y-2 custom-scrollbar">
+                  {sortedGlobal.length > 0 ? (
+                    sortedGlobal.map(([user, points], index) => (
+                      <div key={`${user}-val-global`} className="flex items-center justify-between bg-bg-main/50 p-3 rounded-xl border border-rose-400/15">
+                        <div className="flex items-center gap-3">
+                          <span className={`w-6 text-[10px] font-black tabular-nums ${index === 0 ? 'text-yellow-400' : 'text-text-secondary'}`}>#{index + 1}</span>
+                          <UserBadges username={user} size="w-3.5 h-3.5" />
+                          <span className="font-bold text-sm">{user}</span>
+                        </div>
+                        <span className="font-black text-rose-300 text-sm tabular-nums">{points} pkt</span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="py-10 text-center opacity-30 text-[10px] font-black uppercase tracking-widest">Brak punktów</div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Word Breakdown Toggle */}
+            <div className="w-full max-w-4xl mb-6 space-y-3">
+              <button
+                onClick={() => setShowRoundWords(!showRoundWords)}
+                className="w-full bg-white/5 border border-white/10 hover:bg-white/10 text-white py-3 rounded-xl font-bold tracking-widest uppercase transition-all flex items-center justify-center gap-2 text-xs cursor-pointer"
+              >
+                <Lightbulb className={`w-4 h-4 ${showRoundWords ? 'text-yellow-400' : 'text-text-secondary'}`} />
+                {showRoundWords ? 'UKRYJ HASŁA RUNDY' : 'POKAŻ HASŁA RUNDY'}
+              </button>
+
+              {showRoundWords && (
+                <div className="bg-bg-card border border-border-color p-5 rounded-2xl grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                  {possibleAnswers.map(word => {
+                    const found = foundWords.find(fw => fw.word === word);
+                    const wasAmorField = Boolean(found?.isAmorField || valentineAmorWords.includes(word));
+                    return (
+                      <div
+                        key={word}
+                        className={`p-2.5 rounded-xl border flex flex-col items-center justify-between min-h-[60px] ${
+                          found
+                            ? wasAmorField
+                              ? 'bg-gradient-to-br from-rose-900/50 to-amber-900/35 border-amber-300/65 text-white'
+                              : 'bg-rose-900/35 border-rose-400/50 text-white'
+                            : wasAmorField
+                              ? 'bg-amber-950/30 border-amber-300/45 text-amber-200/80'
+                              : 'bg-white/5 border-white/10 text-white/40'
+                        }`}
+                      >
+                        <span className="text-xs font-black font-mono">{word}</span>
+                        <span className="text-[9px] font-bold truncate max-w-full opacity-85">
+                          {found ? (wasAmorField ? `🏹 ${found.user} (+5%)` : found.user) : (wasAmorField ? '🏹 POLE AMORA' : 'NIEODKRYTE')}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Action Buttons */}
+            <div className="w-full max-w-xl space-y-3">
+              {!valentineWinner ? (
+                <button
+                  onClick={nextValentineRound}
+                  className="w-full bg-gradient-to-r from-rose-600 via-pink-600 to-amber-500 hover:brightness-110 text-white py-4 rounded-xl font-black tracking-[0.18em] uppercase transition-all shadow-[0_0_25px_rgba(244,63,94,0.4)] active:scale-95 flex items-center justify-center gap-3 text-sm cursor-pointer"
+                >
+                  <FastForward className="w-5 h-5 text-amber-200" />
+                  NASTĘPNA RUNDA {teamRound + 1} (ZMIANA PARTNERÓW ➔)
+                </button>
+              ) : (
+                <button
+                  disabled={!isConnected || valentineLobbyPairs.length === 0}
+                  onClick={startValentineGame}
+                  className={`w-full py-4 rounded-xl font-black tracking-[0.2em] uppercase transition-all shadow-xl active:scale-95 flex items-center justify-center gap-2 text-sm ${
+                    isConnected && valentineLobbyPairs.length > 0
+                      ? 'bg-gradient-to-r from-rose-600 via-pink-600 to-amber-500 hover:brightness-110 text-white cursor-pointer'
+                      : 'bg-neutral-800 text-neutral-600 opacity-50 cursor-not-allowed'
+                  }`}
+                >
+                  <ValentineHeartBadge className="w-5 h-5" />
+                  <span>{isConnected ? 'ZAGRAJ JESZCZE RAZ' : 'POŁĄCZ BOTA Z TWITCH, ABY ZAGRAĆ'}</span>
+                </button>
+              )}
+
+              <button
+                onClick={() => {
+                  setGameState('lobby');
+                  setLobbyView('mode');
+                  setFoundWords([]);
+                  setShowRoundWords(false);
+                  setSessionScores({});
+                  setLevelIndex(0);
+                  setTimeLeft(INITIAL_TIME);
+                  setHints({});
+                  setTeamRound(1);
+                  teamRoundRef.current = 1;
+                  setValentinePairs([]);
+                  valentinePairsRef.current = [];
+                  setValentineBachelors([]);
+                  valentineBachelorsRef.current = [];
+                  setValentineAmor(null);
+                  valentineAmorRef.current = null;
+                  setValentineAmorWords([]);
+                  valentineAmorWordsRef.current = [];
+                  setValentineWinner(null);
+                  valentineWinnerRef.current = null;
+                  setValentineLastEvent(null);
+                  valentinePairRoundAnsweredRef.current = {};
+                  valentineRoundStartPulseRef.current = {};
+                  matchEndingRef.current = false;
+                }}
+                className="w-full bg-white/5 hover:bg-white/10 text-white border border-white/10 py-3.5 rounded-xl font-black tracking-widest text-xs uppercase transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Users className="w-4 h-4 text-rose-300" />
+                POWRÓT DO LOBBY TRYBU
+              </button>
+
+              <button
+                onClick={exitToLobby}
+                className="w-full bg-neutral-800 hover:bg-neutral-700 text-white/60 hover:text-white py-3 rounded-xl font-bold tracking-widest text-[10px] uppercase transition-all cursor-pointer"
+              >
+                MENU GŁÓWNE
+              </button>
+            </div>
+          </motion.div>
+          {renderGlobalOverlays()}
+        </div>
+      );
+    }
+
 
     const roundTotalLetters = possibleAnswers.reduce((acc, word) => acc + word.length, 0);
     const roundFoundLetters = foundWords.reduce((acc, fw) => acc + fw.word.length, 0);
     const roundCompletionRate = roundTotalLetters === 0 ? 0 : (roundFoundLetters / roundTotalLetters) * 100;
-    const isSuccess = roundCompletionRate >= 70;
+    const hardcoreRequiredWords = Math.ceil(possibleAnswers.length * 0.5);
+    const hardcoreWordRate = possibleAnswers.length === 0 ? 0 : (foundWords.length / possibleAnswers.length) * 100;
+    const effectiveCompletionRate = gameMode === 'hardcore' ? hardcoreWordRate : roundCompletionRate;
+    const isSuccess = gameMode === 'hardcore'
+      ? (possibleAnswers.length > 0 && foundWords.length >= hardcoreRequiredWords)
+      : roundCompletionRate >= 70;
     
     // Group round contributors by score
     const roundContributors = foundWords.reduce((acc, fw) => {
@@ -8055,16 +12658,31 @@ export default function App() {
           className="max-w-4xl w-full flex flex-col items-center z-10"
         >
           <div className="mb-6">
+            {gameMode === 'hardcore' && (
+              <div className="flex justify-center mb-3">
+                <span className="px-3 py-1 rounded-full bg-orange-600/20 border border-orange-500/40 text-orange-300 text-[10px] font-black tracking-[0.25em] uppercase inline-flex items-center gap-1.5">
+                  <Skull className="w-3.5 h-3.5 text-orange-400" /> TRYB HARDCORE
+                </span>
+              </div>
+            )}
             {isSuccess ? (
               <div className="flex flex-col items-center">
                  <Trophy className="w-20 h-20 text-yellow-500 mb-2 drop-shadow-[0_0_15px_rgba(234,179,8,0.4)]" />
                  <h2 className="text-4xl font-black italic tracking-tighter text-white uppercase">POZIOM {levelIndex + 1} UKOŃCZONY</h2>
                  <div className="flex flex-col items-center gap-1">
-                    <span className="text-green-500 font-black tracking-[0.2em] text-sm uppercase">LITERY: {roundFoundLetters}/{roundTotalLetters} ({roundCompletionRate.toFixed(0)}%)</span>
+                    {gameMode === 'hardcore' ? (
+                      <span className="text-green-500 font-black tracking-[0.2em] text-sm uppercase">
+                        SŁOWA: {foundWords.length}/{possibleAnswers.length} ({hardcoreWordRate.toFixed(0)}% • WYMAGANE: {hardcoreRequiredWords})
+                      </span>
+                    ) : (
+                      <span className="text-green-500 font-black tracking-[0.2em] text-sm uppercase">
+                        LITERY: {roundFoundLetters}/{roundTotalLetters} ({roundCompletionRate.toFixed(0)}%)
+                      </span>
+                    )}
                     
                     {/* Next level display */}
                     {(() => {
-                      const jump = roundCompletionRate >= 100 ? 3 : (roundCompletionRate >= 85 ? 2 : 1);
+                      const jump = effectiveCompletionRate >= 100 ? 3 : (effectiveCompletionRate >= 85 ? 2 : 1);
                       let nextNum = levelIndex + 1 + jump;
                       if (nextNum > levelSequence.length) nextNum = 1;
                       return (
@@ -8075,7 +12693,7 @@ export default function App() {
                       );
                     })()}
 
-                    {roundCompletionRate >= 100 ? (
+                    {effectiveCompletionRate >= 100 ? (
                       <motion.div 
                         initial={{ scale: 0.8, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
@@ -8083,7 +12701,7 @@ export default function App() {
                       >
                         BONUS: +3 POZIOMY! (100%)
                       </motion.div>
-                    ) : roundCompletionRate >= 85 ? (
+                    ) : effectiveCompletionRate >= 85 ? (
                       <motion.div 
                         initial={{ scale: 0.8, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
@@ -8099,7 +12717,15 @@ export default function App() {
                  <AlertCircle className="w-20 h-20 text-accent-red mb-2" />
                  <h2 className="text-4xl font-black italic tracking-tighter text-white">PORAŻKA!</h2>
                  <span className="text-accent-red font-black tracking-[0.1em] text-sm uppercase mb-1">KONIEC GRY NA POZIOMIE {levelIndex + 1}</span>
-                 <span className="text-text-secondary/50 font-black tracking-[0.2em] text-[10px] uppercase">LITERY: {roundFoundLetters}/{roundTotalLetters} ({roundCompletionRate.toFixed(0)}%)</span>
+                 {gameMode === 'hardcore' ? (
+                   <span className="text-orange-300/70 font-black tracking-[0.2em] text-[10px] uppercase">
+                     SŁOWA: {foundWords.length}/{possibleAnswers.length} ({hardcoreWordRate.toFixed(0)}% • WYMAGANE: {hardcoreRequiredWords})
+                   </span>
+                 ) : (
+                   <span className="text-text-secondary/50 font-black tracking-[0.2em] text-[10px] uppercase">
+                     LITERY: {roundFoundLetters}/{roundTotalLetters} ({roundCompletionRate.toFixed(0)}%)
+                   </span>
+                 )}
               </div>
             )}
           </div>
@@ -8165,13 +12791,6 @@ export default function App() {
                             <UserBadges username={user} size="w-3.5 h-3.5" />
                             <span className="font-bold text-sm text-text-primary">{user}</span>
                           </div>
-                          {(sessionShields[user] || 0) > 0 && (
-                            <div className="flex items-center gap-0.5 mt-0.5">
-                              {[...Array(sessionShields[user])].map((_, i) => (
-                                <ShieldCheck key={i} className="w-3 h-3 text-cyan-400" />
-                              ))}
-                            </div>
-                          )}
                         </div>
                       </div>
                       <span className="font-black text-purple-400 text-sm">{points} pkt</span>
@@ -8242,22 +12861,31 @@ export default function App() {
                    NASTĘPNA RUNDA <RotateCcw className="w-4 h-4" />
                  </button>
                ) : (
-                 <button 
-                   onClick={() => {
-                     setGameState('lobby');
-                     setFoundWords([]);
-                     setShowRoundWords(false);
-                     setSessionScores({}); // Reset session scores
-                     setLevelIndex(0);
-                      // Reshuffle on lobby return
-                      setLevelSequence(generateLevelSequence());
-                     setTimeLeft(INITIAL_TIME);
-                     setHints({});
-                   }}
-                   className="w-full bg-neutral-800 hover:bg-neutral-700 text-white py-4 rounded-xl font-black tracking-[0.3em] uppercase transition-all shadow-xl active:scale-95 flex items-center justify-center gap-3"
-                 >
-                   POWRÓT DO STARTU <AlertCircle className="w-4 h-4" />
-                 </button>
+                 <div className="flex flex-col gap-3">
+                   <button 
+                     onClick={() => {
+                       setGameState('lobby');
+                       setLobbyView('mode');
+                       setFoundWords([]);
+                       setShowRoundWords(false);
+                       setSessionScores({}); // Reset session scores
+                       setLevelIndex(0);
+                       // Reshuffle on lobby return
+                       setLevelSequence(generateLevelSequence());
+                       setTimeLeft(INITIAL_TIME);
+                       setHints({});
+                     }}
+                     className="w-full bg-neutral-800 hover:bg-neutral-700 text-white py-4 rounded-xl font-black tracking-[0.3em] uppercase transition-all shadow-xl active:scale-95 flex items-center justify-center gap-3 cursor-pointer"
+                   >
+                     POWRÓT DO TRYBU <AlertCircle className="w-4 h-4" />
+                   </button>
+                   <button
+                     onClick={exitToLobby}
+                     className="w-full bg-white/5 hover:bg-white/10 text-white/70 hover:text-white py-3 rounded-xl font-bold tracking-widest text-[10px] uppercase transition-all cursor-pointer"
+                   >
+                     MENU GŁÓWNE
+                   </button>
+                 </div>
                )}
             </div>
           </div>
@@ -8276,15 +12904,19 @@ export default function App() {
             animate={{ scale: 1, opacity: 1 }}
             className="max-w-md w-full relative z-10"
          >
-            <AlertCircle className={`w-20 h-20 mx-auto mb-6 ${isHolidayActive ? 'text-yellow-400' : 'text-accent-red'}`} />
+            <AlertCircle className={`w-20 h-20 mx-auto mb-6 ${isHolidayActive ? 'text-yellow-400' : isEasterActive ? 'text-amber-300' : isValentineActive ? 'text-rose-400' : 'text-accent-red'}`} />
             <h1 className="text-5xl font-black italic tracking-tighter mb-2">KONIEC GRY</h1>
-            <p className={`font-black tracking-[0.3em] uppercase mb-8 text-sm ${isHolidayActive ? 'text-emerald-400' : 'text-accent-red'}`}>ZAKOŃCZONO NA POZIOMIE {levelIndex + 1}</p>
+            <p className={`font-black tracking-[0.3em] uppercase mb-8 text-sm ${isHolidayActive ? 'text-emerald-400' : isEasterActive ? 'text-violet-300' : isValentineActive ? 'text-rose-300' : 'text-accent-red'}`}>ZAKOŃCZONO NA POZIOMIE {levelIndex + 1}</p>
             <button 
               onClick={() => setGameState('lobby')}
               className={`w-full py-4 rounded-xl font-black tracking-[0.2em] uppercase transition-all active:scale-95 ${
                 isHolidayActive
                   ? 'bg-gradient-to-r from-red-600 via-red-700 to-emerald-700 text-white border border-yellow-400/60 hover:brightness-110 shadow-[0_0_25px_rgba(250,204,21,0.25)]'
-                  : 'bg-white text-bg-main hover:bg-accent-red hover:text-white'
+                  : isEasterActive
+                    ? 'bg-gradient-to-r from-violet-600 via-fuchsia-600 to-amber-500 text-white border border-amber-300/60 hover:brightness-110 shadow-[0_0_25px_rgba(192,132,252,0.3)]'
+                    : isValentineActive
+                      ? 'bg-gradient-to-r from-rose-600 via-pink-600 to-amber-500 text-white border border-rose-300/65 hover:brightness-110 shadow-[0_0_25px_rgba(244,63,94,0.35)]'
+                      : 'bg-white text-bg-main hover:bg-accent-red hover:text-white'
               }`}
             >
               POWRÓT DO LOBBY
@@ -8298,11 +12930,88 @@ export default function App() {
   const masterWordFound = foundWords.some(fw => fw.word === currentLevel.masterWord);
   const decoyItems = shuffledLetters.filter(l => l.isDecoy);
   const hiddenItems = shuffledLetters.filter(l => l.isHidden);
-  const isArenaMode = gameMode === 'teams' || gameMode === 'holiday';
+  const isArenaMode = gameMode === 'teams' || gameMode === 'holiday' || gameMode === 'easter';
 
   return (
     <div className="h-screen bg-bg-main text-text-primary font-sans flex flex-col overflow-hidden items-center relative">
-      
+
+      {/* EASTER ARENA BAR (JAJKO NIESPODZIANKA) */}
+      {gameMode === 'easter' && (
+        <div className="w-full max-w-7xl mx-auto px-4 pt-2 pb-1 z-40 shrink-0">
+          <div className="bg-[#151026]/92 border border-amber-300/40 rounded-xl p-2 md:p-2.5 backdrop-blur-xl shadow-2xl flex flex-wrap items-center justify-between gap-3 relative overflow-hidden">
+            {/* Left: Hunt Status (R1) or Ticking Egg Bomb (R2+) */}
+            {teamRound === 1 ? (
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-violet-600/35 border border-amber-300/55 flex items-center justify-center shadow-[0_0_15px_rgba(192,132,252,0.4)]">
+                  <EasterEggBadge className="w-5 h-5" />
+                </div>
+                <div className="flex flex-col text-left">
+                  <span className="text-xs md:text-sm font-black tracking-wider uppercase text-amber-200">
+                    🥚 RUNDA 1: POLOWANIE NA UKRYTE JAJKO
+                  </span>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-violet-200/80">
+                    {easterEggFinder
+                      ? `✅ ZNALEZIONE PRZEZ: ${easterEggFinder} — DOKOŃCZCIE RUNDĘ ABY WYBRAĆ CEL (!cel)`
+                      : '❓ JAJKO UKRYTE W JEDNYM ZE SŁÓW NA PLANSZY — KTO JE TRAFI?'}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <EasterBombEgg
+                secondsLeft={easterEggTimeLeft}
+                maxSeconds={EASTER_EGG_MAX_TIME}
+                holderName={easterEggHolder || '...'}
+              />
+            )}
+
+            {/* Center: Latest Event / Rules Hint */}
+            <div className="hidden md:flex flex-col items-center text-center max-w-md px-2">
+              {easterLastEvent ? (
+                <motion.div
+                  key={easterLastEvent.message}
+                  initial={{ scale: 0.9, opacity: 0, y: -3 }}
+                  animate={{ scale: 1, opacity: 1, y: 0 }}
+                  className={`text-[11px] font-black tracking-wider uppercase ${
+                    easterLastEvent.type === 'boom'
+                      ? 'text-lime-300'
+                      : easterLastEvent.type === 'reveal'
+                        ? 'text-cyan-300'
+                        : easterLastEvent.type === 'found'
+                          ? 'text-amber-300'
+                          : 'text-emerald-300'
+                  }`}
+                >
+                  {easterLastEvent.message}
+                </motion.div>
+              ) : (
+                <span className="text-[10px] font-black uppercase tracking-widest text-violet-200/75">
+                  {teamRound === 1
+                    ? 'ZNAJDŹ SŁOWO Z JAJKIEM I WSKAŻ CEL W NASTĘPNEJ RUNDZIE!'
+                    : '+10s PRZY PODANIU (BEZ RESETU) • <10s = 30% PODPOWIEDZI'}
+                </span>
+              )}
+              {teamRound >= 2 && (
+                <span className="text-[9px] font-bold uppercase tracking-wider text-white/50 mt-0.5 tabular-nums">
+                  {easterEggHolder} MUSI ODGADNĄĆ SŁOWO, BY PODAĆ JAJKO DALEJ
+                </span>
+              )}
+            </div>
+
+            {/* Right: Compact Survivors & Eliminated Counter */}
+            <div className="flex items-center gap-2 shrink-0 justify-end">
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-[10px] font-black font-mono uppercase tabular-nums">
+                💚 {easterAlivePlayers.length} W GRZE
+              </span>
+              {easterEliminatedPlayers.length > 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-lime-950/60 border border-lime-500/35 text-lime-300 text-[10px] font-black font-mono uppercase tabular-nums">
+                  🤢 {easterEliminatedPlayers.length} OUT
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* HOLIDAY ARENA BAR (DZIECI vs GRINCH - DWIE NIEZALEŻNE LINY OD MIKOŁAJA) */}
       {gameMode === 'holiday' && (
         <div className="w-full max-w-7xl mx-auto px-4 pt-2 pb-1 z-40 shrink-0">
@@ -8336,9 +13045,15 @@ export default function App() {
                   <div className="flex items-center gap-2 text-[10px] font-bold text-white/55 uppercase flex-wrap">
                     <span>{blueTeam.length} GRACZY</span>
                     <span>•</span>
-                    <span className="text-yellow-300 font-mono font-bold">
-                      ← LINA: {holidayTracks.children} / {SANTA_TRACK_THRESHOLD}
-                    </span>
+                    {holidayNow < holidayFrozenRopes.children ? (
+                      <span className="text-cyan-300 font-mono font-black animate-pulse flex items-center gap-1">
+                        🧊 LINA ZAMROŻONA ({Math.max(1, Math.ceil((holidayFrozenRopes.children - holidayNow) / 1000))}s)
+                      </span>
+                    ) : (
+                      <span className="text-yellow-300 font-mono font-bold">
+                        ← LINA: {holidayTracks.children} / {SANTA_TRACK_THRESHOLD}
+                      </span>
+                    )}
                     <span>•</span>
                     <span className="text-cyan-300 font-black flex items-center gap-1">
                       👑 MVP: {holidayRoundMvps.children ? holidayRoundMvps.children : (teamRound === 1 ? 'od 2. rundy' : 'BRAK')}
@@ -8354,15 +13069,17 @@ export default function App() {
                 </div>
                 {holidayLastEvent && (
                   <motion.div
-                    key={`${holidayLastEvent.user}-${holidayLastEvent.word}-${holidayLastEvent.amount}-${holidayLastEvent.isCoal ? 'coal' : 'ok'}`}
+                    key={`${holidayLastEvent.user}-${holidayLastEvent.word}-${holidayLastEvent.amount}-${holidayLastEvent.isCoal ? 'coal' : holidayLastEvent.ropeFrozen ? 'frozen' : 'ok'}`}
                     initial={{ scale: 0.85, opacity: 0, y: -4 }}
                     animate={{ scale: 1, opacity: 1, y: 0 }}
                     className={`text-[10px] font-black tracking-wider uppercase mt-0.5 flex items-center gap-1 ${
                       holidayLastEvent.isCoal
                         ? 'text-stone-300'
-                        : holidayLastEvent.team === 'children'
-                          ? 'text-yellow-300'
-                          : 'text-lime-300'
+                        : holidayLastEvent.ropeFrozen
+                          ? 'text-cyan-300'
+                          : holidayLastEvent.team === 'children'
+                            ? 'text-yellow-300'
+                            : 'text-lime-300'
                     }`}
                   >
                     {holidayLastEvent.isCoal ? (
@@ -8372,6 +13089,10 @@ export default function App() {
                     ) : holidayLastEvent.wasPresent ? (
                       <span>
                         🎁 [{holidayLastEvent.team === 'children' ? 'DZIECI' : 'GRINCH'}] {holidayLastEvent.user} ZGARNIA PREZENT "{holidayLastEvent.word}"!
+                      </span>
+                    ) : holidayLastEvent.ropeFrozen ? (
+                      <span>
+                        🧊 [{holidayLastEvent.team === 'children' ? 'DZIECI' : 'GRINCH'}] {holidayLastEvent.user} ZGADŁ "{holidayLastEvent.word}" — LINA ZAMROŻONA (+0 PKT)
                       </span>
                     ) : holidayLastEvent.queuedPresent ? (
                       <span>
@@ -8415,9 +13136,15 @@ export default function App() {
                       👑 MVP: {holidayRoundMvps.grinch ? holidayRoundMvps.grinch : (teamRound === 1 ? 'od 2. rundy' : 'BRAK')}
                     </span>
                     <span>•</span>
-                    <span className="text-lime-300 font-mono font-bold">
-                      LINA: {holidayTracks.grinch} / {SANTA_TRACK_THRESHOLD} →
-                    </span>
+                    {holidayNow < holidayFrozenRopes.grinch ? (
+                      <span className="text-cyan-300 font-mono font-black animate-pulse flex items-center gap-1">
+                        🧊 LINA ZAMROŻONA ({Math.max(1, Math.ceil((holidayFrozenRopes.grinch - holidayNow) / 1000))}s)
+                      </span>
+                    ) : (
+                      <span className="text-lime-300 font-mono font-bold">
+                        LINA: {holidayTracks.grinch} / {SANTA_TRACK_THRESHOLD} →
+                      </span>
+                    )}
                     <span>•</span>
                     <span>{redTeam.length} GRACZY</span>
                   </div>
@@ -8429,12 +13156,20 @@ export default function App() {
             <div className="relative w-full h-6 bg-neutral-950 rounded-xl border border-yellow-500/30 overflow-hidden shadow-[inset_0_2px_8px_rgba(0,0,0,0.85)] flex items-center">
               {/* Children's Independent Rope (Center -> Left) */}
               <div 
-                className="absolute right-1/2 top-0 bottom-0 bg-gradient-to-l from-yellow-400 via-red-500 to-red-700 transition-all duration-300 shadow-[0_0_18px_rgba(239,68,68,0.65)]"
+                className={`absolute right-1/2 top-0 bottom-0 transition-all duration-300 ${
+                  holidayNow < holidayFrozenRopes.children
+                    ? 'bg-gradient-to-l from-cyan-300 via-sky-400 to-cyan-600 shadow-[0_0_20px_rgba(34,211,238,0.8)] animate-pulse'
+                    : 'bg-gradient-to-l from-yellow-400 via-red-500 to-red-700 shadow-[0_0_18px_rgba(239,68,68,0.65)]'
+                }`}
                 style={{ width: `${(Math.min(SANTA_TRACK_THRESHOLD, holidayTracks.children) / SANTA_TRACK_THRESHOLD) * 50}%` }}
               />
               {/* Grinch's Independent Rope (Center -> Right) */}
               <div 
-                className="absolute left-1/2 top-0 bottom-0 bg-gradient-to-r from-lime-400 via-emerald-500 to-emerald-700 transition-all duration-300 shadow-[0_0_18px_rgba(34,197,94,0.65)]"
+                className={`absolute left-1/2 top-0 bottom-0 transition-all duration-300 ${
+                  holidayNow < holidayFrozenRopes.grinch
+                    ? 'bg-gradient-to-r from-cyan-300 via-sky-400 to-cyan-600 shadow-[0_0_20px_rgba(34,211,238,0.8)] animate-pulse'
+                    : 'bg-gradient-to-r from-lime-400 via-emerald-500 to-emerald-700 shadow-[0_0_18px_rgba(34,197,94,0.65)]'
+                }`}
                 style={{ width: `${(Math.min(SANTA_TRACK_THRESHOLD, holidayTracks.grinch) / SANTA_TRACK_THRESHOLD) * 50}%` }}
               />
 
@@ -8443,10 +13178,14 @@ export default function App() {
 
               {/* Left & Right Independent Rope Labels */}
               <div className="absolute left-3 text-[9px] font-black tracking-widest text-white drop-shadow z-10">
-                ◄ PREZENT DZIECI ({holidayTracks.children}/{SANTA_TRACK_THRESHOLD})
+                {holidayNow < holidayFrozenRopes.children
+                  ? `🧊 ZAMROŻONA (${Math.max(1, Math.ceil((holidayFrozenRopes.children - holidayNow) / 1000))}s) • ${holidayTracks.children}/${SANTA_TRACK_THRESHOLD}`
+                  : `◄ PREZENT DZIECI (${holidayTracks.children}/${SANTA_TRACK_THRESHOLD})`}
               </div>
               <div className="absolute right-3 text-[9px] font-black tracking-widest text-white drop-shadow z-10">
-                ({holidayTracks.grinch}/{SANTA_TRACK_THRESHOLD}) PREZENT GRINCHA ►
+                {holidayNow < holidayFrozenRopes.grinch
+                  ? `${holidayTracks.grinch}/${SANTA_TRACK_THRESHOLD} • ZAMROŻONA (${Math.max(1, Math.ceil((holidayFrozenRopes.grinch - holidayNow) / 1000))}s) 🧊`
+                  : `(${holidayTracks.grinch}/${SANTA_TRACK_THRESHOLD}) PREZENT GRINCHA ►`}
               </div>
 
               {/* Fixed Center Santa Anchor */}
@@ -8457,8 +13196,8 @@ export default function App() {
               </div>
             </div>
 
-            {/* Active Presents Live Countdown, Next-Round Queue & Active Coal Strip */}
-            {(activeHolidayPresents.length > 0 || pendingHolidayPresents.length > 0 || Boolean(holidayCoalWord)) && (
+            {/* Active Presents Live Countdown, Next-Round Queue, Frozen Ropes & Active Coal Strip */}
+            {(activeHolidayPresents.length > 0 || pendingHolidayPresents.length > 0 || Boolean(holidayCoalWord) || holidaySnowFrozenWords.length > 0 || holidayNow < holidayFrozenRopes.children || holidayNow < holidayFrozenRopes.grinch) && (
               <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
                 {activeHolidayPresents.map((p) => {
                   const isLocked = holidayNow < p.exclusiveUntil;
@@ -8493,6 +13232,16 @@ export default function App() {
                     <span>❄️ NAJDŁUŻSZE ZAMROŻONE NA CAŁĄ RUNDĘ!</span>
                   </div>
                 )}
+                {holidayNow < holidayFrozenRopes.children && (
+                  <div className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider flex items-center gap-1 border bg-cyan-950/90 text-cyan-200 border-cyan-400/60 animate-pulse">
+                    <span>🧊 LINA DZIECI ZAMROŻONA ({Math.max(1, Math.ceil((holidayFrozenRopes.children - holidayNow) / 1000))}s)</span>
+                  </div>
+                )}
+                {holidayNow < holidayFrozenRopes.grinch && (
+                  <div className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider flex items-center gap-1 border bg-cyan-950/90 text-cyan-200 border-cyan-400/60 animate-pulse">
+                    <span>🧊 LINA GRINCHA ZAMROŻONA ({Math.max(1, Math.ceil((holidayFrozenRopes.grinch - holidayNow) / 1000))}s)</span>
+                  </div>
+                )}
                 {pendingHolidayPresents.filter(t => t === 'children').length > 0 && (
                   <div className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 border bg-red-950/60 text-yellow-300 border-yellow-400/40">
                     <span>
@@ -8516,7 +13265,7 @@ export default function App() {
       {/* TUG OF WAR ARENA BAR (TEAM MODE) */}
       {gameMode === 'teams' && (
         <div className="w-full max-w-7xl mx-auto px-4 pt-2 pb-1 z-40 shrink-0">
-          <div className={`${isHolidayActive ? 'bg-[#091A12]/90 border-yellow-500/35' : 'bg-black/60 border-white/10'} border rounded-xl p-2 md:p-2.5 backdrop-blur-xl shadow-2xl flex flex-col gap-1.5 relative overflow-hidden`}>
+          <div className={`${isHolidayActive ? 'bg-[#091A12]/90 border-yellow-500/35' : isEasterActive ? 'bg-[#141024]/90 border-amber-300/35' : 'bg-black/60 border-white/10'} border rounded-xl p-2 md:p-2.5 backdrop-blur-xl shadow-2xl flex flex-col gap-1.5 relative overflow-hidden`}>
             {/* Top Team Status Header */}
             <div className="flex items-center justify-between px-2">
               {/* Blue Team Info */}
@@ -8658,7 +13407,11 @@ export default function App() {
       <section className={`w-full ${isArenaMode ? 'h-[170px] md:h-[180px]' : 'h-[240px]'} shrink-0 flex flex-col items-center justify-center relative transition-all duration-700 overflow-visible ${
         isHolidayActive
           ? 'bg-gradient-to-b from-emerald-950/35 via-transparent to-transparent z-10'
-          : 'bg-linear-to-b from-bg-card to-bg-main z-30'
+          : isEasterActive
+            ? 'bg-gradient-to-b from-violet-950/40 via-amber-950/10 to-transparent z-10'
+            : isValentineActive
+              ? 'bg-gradient-to-b from-rose-950/45 via-pink-950/15 to-transparent z-10'
+              : 'bg-linear-to-b from-bg-card to-bg-main z-30'
       } ${isDarknessActive ? 'blur-xl grayscale opacity-30 pointer-events-none scale-110' : ''}`}>
           <div 
             className="relative z-30 flex flex-wrap justify-center items-center px-4 transition-transform duration-300 overflow-visible max-w-full"
@@ -8671,8 +13424,9 @@ export default function App() {
             <AnimatePresence mode="popLayout">
               {shuffledLetters.map((item, idx) => {
                 const masterWordFound = foundWords.some(fw => fw.word === currentLevel.masterWord);
-                const isDecoyRevealed = item.isDecoy && (masterWordFound || timeLeft < 30);
-                const isHiddenRevealed = item.isHidden && (masterWordFound || timeLeft < 30);
+                const allowEndOfRoundHint = gameMode !== 'hardcore' && timeLeft < 30;
+                const isDecoyRevealed = item.isDecoy && (masterWordFound || allowEndOfRoundHint);
+                const isHiddenRevealed = item.isHidden && (masterWordFound || allowEndOfRoundHint);
                 
                 const displayChar = (item.isHidden && !isHiddenRevealed) ? "?" : item.char;
                 
@@ -8687,6 +13441,10 @@ export default function App() {
                     : 'w-[70px] h-[70px] md:w-[105px] md:h-[105px] text-4xl md:text-7xl mb-10';
 
                 const isGreenHolidayShadow = isHolidayActive && idx % 2 === 1;
+                const isEasterGoldShadow = isEasterActive && idx % 2 === 0;
+                const isEasterVioletShadow = isEasterActive && idx % 2 === 1;
+                const isValentineRoseShadow = isValentineActive && idx % 2 === 0;
+                const isValentineGoldShadow = isValentineActive && idx % 2 === 1;
 
                 const shadowClass = isDecoyRevealed 
                   ? (isVeryLongWord ? 'shadow-[0_6px_0_#2a0000]' : isLongWord ? 'shadow-[0_8px_0_#2a0000]' : 'shadow-[0_10px_0_#2a0000]')
@@ -8694,15 +13452,34 @@ export default function App() {
                     ? (isVeryLongWord ? 'shadow-[0_6px_0_#ca8a04]' : isLongWord ? 'shadow-[0_8px_0_#ca8a04]' : 'shadow-[0_10px_0_#ca8a04]')
                     : isGreenHolidayShadow
                       ? (isVeryLongWord ? 'shadow-[0_6px_0_#15803d]' : isLongWord ? 'shadow-[0_8px_0_#15803d]' : 'shadow-[0_10px_0_#15803d]')
-                      : (isVeryLongWord ? 'shadow-[0_6px_0_#b91c1c]' : isLongWord ? 'shadow-[0_8px_0_#b91c1c]' : 'shadow-[0_10px_0_#b91c1c]');
+                      : isEasterGoldShadow
+                        ? (isVeryLongWord ? 'shadow-[0_6px_0_#d97706]' : isLongWord ? 'shadow-[0_8px_0_#d97706]' : 'shadow-[0_10px_0_#d97706]')
+                        : isEasterVioletShadow
+                          ? (isVeryLongWord ? 'shadow-[0_6px_0_#7c3aed]' : isLongWord ? 'shadow-[0_8px_0_#7c3aed]' : 'shadow-[0_10px_0_#7c3aed]')
+                          : isValentineRoseShadow
+                            ? (isVeryLongWord ? 'shadow-[0_6px_0_#be123c]' : isLongWord ? 'shadow-[0_8px_0_#be123c]' : 'shadow-[0_10px_0_#be123c]')
+                            : isValentineGoldShadow
+                              ? (isVeryLongWord ? 'shadow-[0_6px_0_#d97706]' : isLongWord ? 'shadow-[0_8px_0_#d97706]' : 'shadow-[0_10px_0_#d97706]')
+                              : (isVeryLongWord ? 'shadow-[0_6px_0_#b91c1c]' : isLongWord ? 'shadow-[0_8px_0_#b91c1c]' : 'shadow-[0_10px_0_#b91c1c]');
+
+                const blastTilt = (idx % 2 === 0 ? -1 : 1) * (8 + (idx % 3) * 4);
+                const blastX = (idx - (shuffledLetters.length - 1) / 2) * 8;
 
                 return (
                   <motion.div
                     key={item.id}
                     layout
                     initial={{ opacity: 0, scale: 0.8, y: 15 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    transition={{ type: "spring", stiffness: 350, damping: 25 }}
+                    animate={easterStinkExplosion.show ? {
+                      opacity: 1,
+                      scale: [1, 1.15, 0.92, 1.05, 1],
+                      x: [0, blastX, -blastX * 0.45, blastX * 0.15, 0],
+                      y: [0, -20 - (idx % 2) * 8, 8, -3, 0],
+                      rotate: [0, blastTilt, -blastTilt * 0.55, blastTilt * 0.2, 0]
+                    } : { opacity: 1, scale: 1, x: 0, y: 0, rotate: 0 }}
+                    transition={easterStinkExplosion.show
+                      ? { duration: 0.72, delay: idx * 0.028, ease: 'easeOut' }
+                      : { type: "spring", stiffness: 350, damping: 25 }}
                     className={`relative z-30 flex-shrink-0 flex items-center justify-center font-black rounded-2xl uppercase transition-all ${tileSizeClass}
                       ${isDecoyRevealed 
                         ? 'bg-[#4a0000] text-red-500 border-2 border-red-900 ' + shadowClass
@@ -8710,7 +13487,11 @@ export default function App() {
                           ? 'bg-yellow-400 text-black border-2 border-yellow-600 ' + shadowClass
                           : isHolidayActive
                             ? 'bg-white text-black border-2 border-yellow-400/80 ' + shadowClass
-                            : 'bg-white text-black border-t border-white/20 ' + shadowClass}
+                            : isEasterActive
+                              ? 'bg-white text-black border-2 border-amber-300/85 ' + shadowClass
+                              : isValentineActive
+                                ? 'bg-white text-black border-2 border-rose-300/85 ' + shadowClass
+                                : 'bg-white text-black border-t border-white/20 ' + shadowClass}
                     `}
                   >
                     {displayChar}
@@ -8720,50 +13501,131 @@ export default function App() {
             </AnimatePresence>
           </div>
         
-        {/* Time Progress Bar (No Digital Clock) */}
+        {/* Time Progress Bar (Bomb Timer in Easter Round 2+, Round Clock otherwise) */}
         <div className={`z-30 absolute ${isArenaMode ? 'bottom-2' : 'bottom-4'} left-1/2 -translate-x-1/2 w-[95%] max-w-7xl`}>
-          <div className={`w-full h-5 rounded-full border-2 overflow-hidden shadow-[inset_0_2px_4px_rgba(0,0,0,0.5)] flex justify-start relative ${
-            isHolidayActive ? 'bg-[#06130D]/90 border-yellow-500/40' : 'bg-black/40 border-white/10'
-          }`}>
-            <motion.div 
-              initial={{ width: "100%" }}
-              animate={{ width: `${(timeLeft / INITIAL_TIME) * 100}%` }}
-              transition={{ duration: 1, ease: "linear" }}
-              className={`h-full rounded-full shadow-[0_0_20px_rgba(230,57,70,0.6)]
-                ${isTimeFrozen
-                  ? 'bg-cyan-400 shadow-[0_0_20px_rgba(34,211,238,0.8)] animate-pulse'
-                  : timeLeft < 30
-                    ? 'bg-red-500 animate-pulse'
-                    : isHolidayActive
-                      ? 'bg-gradient-to-r from-red-600 via-yellow-400 to-emerald-500 shadow-[0_0_20px_rgba(250,204,21,0.45)]'
-                      : 'bg-accent-red'}
-              `}
-            />
-          </div>
+          {gameMode === 'easter' && teamRound >= 2 ? (
+            <div className={`w-full h-5 rounded-full border-2 overflow-hidden shadow-[inset_0_2px_4px_rgba(0,0,0,0.5)] flex justify-start relative bg-[#110E1D]/95 ${
+              easterEggTimeLeft < EASTER_LOW_TIME_THRESHOLD ? 'border-lime-400/80' : 'border-amber-300/60'
+            }`}>
+              <motion.div
+                animate={{ width: `${Math.max(0, Math.min(100, (easterEggTimeLeft / EASTER_EGG_MAX_TIME) * 100))}%` }}
+                transition={{ duration: 0.45, ease: "linear" }}
+                className={`h-full rounded-full ${
+                  easterEggTimeLeft < EASTER_LOW_TIME_THRESHOLD
+                    ? 'bg-gradient-to-r from-lime-400 via-yellow-400 to-red-500 animate-pulse shadow-[0_0_20px_rgba(163,230,53,0.85)]'
+                    : easterEggTimeLeft <= 22
+                      ? 'bg-gradient-to-r from-amber-500 via-orange-400 to-lime-400 shadow-[0_0_18px_rgba(245,158,11,0.6)]'
+                      : 'bg-gradient-to-r from-violet-500 via-pink-400 to-amber-300 shadow-[0_0_18px_rgba(250,204,21,0.45)]'
+                }`}
+              />
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <span className="text-[10px] font-black tracking-widest uppercase text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] tabular-nums">
+                  💣 WYBUCH ZA {easterEggTimeLeft}s • {easterEggHolder || '...'}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className={`w-full h-5 rounded-full border-2 overflow-hidden shadow-[inset_0_2px_4px_rgba(0,0,0,0.5)] flex justify-start relative ${
+              isHolidayActive
+                ? 'bg-[#06130D]/90 border-yellow-500/40'
+                : isEasterActive
+                  ? 'bg-[#110E1D]/90 border-violet-400/45'
+                  : isValentineActive
+                    ? 'bg-[#13070D]/90 border-rose-400/45'
+                    : 'bg-black/40 border-white/10'
+            }`}>
+              <motion.div 
+                initial={{ width: "100%" }}
+                animate={{ width: `${(timeLeft / INITIAL_TIME) * 100}%` }}
+                transition={{ duration: 1, ease: "linear" }}
+                className={`h-full rounded-full shadow-[0_0_20px_rgba(230,57,70,0.6)]
+                  ${isTimeFrozen
+                    ? 'bg-cyan-400 shadow-[0_0_20px_rgba(34,211,238,0.8)] animate-pulse'
+                    : timeLeft < 30
+                      ? 'bg-red-500 animate-pulse'
+                      : isHolidayActive
+                        ? 'bg-gradient-to-r from-red-600 via-yellow-400 to-emerald-500 shadow-[0_0_20px_rgba(250,204,21,0.45)]'
+                        : isEasterActive
+                          ? 'bg-gradient-to-r from-violet-500 via-pink-400 to-amber-300 shadow-[0_0_20px_rgba(250,204,21,0.4)]'
+                          : isValentineActive
+                            ? 'bg-gradient-to-r from-rose-600 via-pink-400 to-amber-200 shadow-[0_0_20px_rgba(244,63,94,0.45)]'
+                            : 'bg-accent-red'}
+                `}
+              />
+            </div>
+          )}
         </div>
       </section>
 
       {/* Main Gameplay Area with Grid and Chat */}
-      <main className={`relative z-10 flex-1 min-h-0 w-full max-w-[1800px] flex ${isArenaMode ? 'gap-5 p-3 md:p-4' : 'gap-10 p-4 md:p-10'} overflow-hidden items-stretch`}>
+      <motion.main
+        animate={easterStinkExplosion.show ? {
+          x: [0, -16, 15, -12, 10, -7, 4, -2, 0],
+          y: [0, 11, -10, 8, -6, 4, -2, 0],
+          rotate: [0, -0.6, 0.55, -0.4, 0.25, 0]
+        } : { x: 0, y: 0, rotate: 0 }}
+        transition={easterStinkExplosion.show ? { duration: 0.58, ease: 'easeOut' } : { duration: 0.2 }}
+        className={`relative z-10 flex-1 min-h-0 w-full max-w-[1800px] flex ${isArenaMode ? 'gap-5 p-3 md:p-4' : 'gap-10 p-4 md:p-10'} overflow-hidden items-stretch`}
+      >
         
         {/* Answers Grid Section */}
         <div className="flex-1 flex flex-col overflow-hidden">
-          <div className={`flex justify-between items-center ${isArenaMode ? 'mb-2 pb-2' : 'mb-4 pb-4'} border-b ${isHolidayActive ? 'border-yellow-500/20' : 'border-white/5'}`}>
+          <div className={`flex justify-between items-center ${isArenaMode ? 'mb-2 pb-2' : 'mb-4 pb-4'} border-b ${isHolidayActive ? 'border-yellow-500/20' : isEasterActive ? 'border-violet-400/25' : isValentineActive ? 'border-rose-400/25' : 'border-white/5'}`}>
             <div className="flex flex-col min-w-[150px]">
               <div className="flex items-center gap-3 mb-1">
-                <span className={`text-[10px] font-black tracking-[0.3em] uppercase ${isHolidayActive ? 'text-emerald-300/80' : 'text-text-secondary opacity-50'}`}>
-                  {gameMode === 'teams' ? 'PRZECIĄGANIE LINY' : gameMode === 'holiday' ? 'ŚWIĄTECZNY WYŚCIG PO PREZENTY' : 'STREFA GRY'}
+                <span className={`text-[10px] font-black tracking-[0.3em] uppercase ${
+                  gameMode === 'hardcore'
+                    ? 'text-orange-400'
+                    : isHolidayActive
+                      ? 'text-emerald-300/80'
+                      : isEasterActive
+                        ? 'text-violet-200/85'
+                        : isValentineActive
+                          ? 'text-rose-200/85'
+                          : 'text-text-secondary opacity-50'
+                }`}>
+                  {gameMode === 'teams'
+                    ? 'PRZECIĄGANIE LINY'
+                    : gameMode === 'holiday'
+                      ? 'ŚWIĄTECZNY WYŚCIG PO PREZENTY'
+                      : gameMode === 'easter'
+                        ? (teamRound === 1 ? '🥚 POLOWANIE NA JAJKO' : '💣 TYKAJĄCE JAJKO (+10s)')
+                        : gameMode === 'valentine'
+                          ? `💘 WALENTYNKOWE DUETY • ${teamRound % 2 === 1 ? 'PARTNER #1' : 'PARTNER #2'}`
+                          : gameMode === 'hardcore'
+                            ? '💀 HARDCORE • UKRYTA PLANSZA'
+                            : isValentineActive
+                              ? '💘 STREFA WALENTYNKOWA'
+                              : 'STREFA GRY'}
                 </span>
               </div>
               <span className={`${isArenaMode ? 'text-2xl md:text-3xl' : 'text-4xl'} font-black italic tracking-tighter uppercase leading-none ${
-                isHolidayActive ? 'text-yellow-400 drop-shadow-[0_0_12px_rgba(250,204,21,0.35)]' : 'text-accent-red'
+                gameMode === 'hardcore'
+                  ? 'text-orange-400 drop-shadow-[0_0_12px_rgba(234,88,12,0.4)]'
+                  : isHolidayActive
+                    ? 'text-yellow-400 drop-shadow-[0_0_12px_rgba(250,204,21,0.35)]'
+                    : isEasterActive
+                      ? 'text-amber-300 drop-shadow-[0_0_12px_rgba(192,132,252,0.45)]'
+                      : isValentineActive
+                        ? 'text-rose-300 drop-shadow-[0_0_12px_rgba(244,63,94,0.5)]'
+                        : 'text-accent-red'
               }`}>
-                {isArenaMode ? `RUNDA ${teamRound}` : `POZIOM ${levelIndex + 1}`}
+                {(isArenaMode || gameMode === 'valentine') ? `RUNDA ${teamRound}` : `POZIOM ${levelIndex + 1}`}
               </span>
             </div>
 
             {/* Notifications Middle */}
             <div className="flex-1 flex flex-col items-center justify-center gap-2 px-4 h-full pt-4">
+              {gameMode === 'hardcore' && possibleAnswers.length > 0 && foundWords.length >= Math.ceil(possibleAnswers.length * 0.5) && (
+                <motion.div
+                  initial={{ y: 10, opacity: 0, scale: 0.95 }}
+                  animate={{ y: 0, opacity: 1, scale: 1 }}
+                  className="bg-green-500/20 px-4 py-1.5 rounded-full text-[10px] font-black text-green-400 tracking-widest border border-green-400/40 whitespace-nowrap flex items-center gap-1.5 shadow-[0_0_15px_rgba(34,197,94,0.25)]"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-green-400 shrink-0" />
+                  MINIMUM 50% SŁÓWEK OSIĄGNIĘTE! (AWANS ZAPEWNIONY)
+                </motion.div>
+              )}
                {isTimeFrozen && (
                 <motion.div initial={{ y: 10, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="text-[9px] font-black text-cyan-400 tracking-widest animate-bounce bg-cyan-400/10 px-3 py-1 rounded-full border border-cyan-400/20 whitespace-nowrap">
                   CZAS ZAMROŻONY 🧊
@@ -8779,26 +13641,46 @@ export default function App() {
                    LIDER BLOKOWANY: {blockedPlayer.username.toUpperCase()} 🚫
                  </motion.div>
               )}
-              {currentLeader && (sessionShields[currentLeader] || 0) > 0 && (
-                 <motion.div initial={{ y: 10, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="bg-cyan-600/20 px-4 py-1.5 rounded-full text-[10px] font-black text-cyan-400 tracking-widest border border-cyan-400/30 whitespace-nowrap">
-                   LIDER MA TARCZĘ 🛡️ ({sessionShields[currentLeader]})
-                 </motion.div>
-              )}
             </div>
 
-            <div className="flex flex-col items-end min-w-[150px]">
-               <span className="text-[10px] font-black tracking-[0.2em] text-text-secondary uppercase opacity-50 mb-1 leading-none">ZDOBYTE LITERY:</span>
-               <div className="flex items-baseline gap-2">
-                 <span className={`text-4xl font-black font-mono transition-colors duration-500 leading-none ${completionRate >= 70 ? 'text-green-500' : 'text-accent-red'}`}>
-                    {foundLettersInLevel}
-                 </span>
-                 <span className="text-text-secondary font-black text-xl opacity-30 leading-none">/</span>
-                 <div className="flex flex-col">
-                   <span className="text-text-secondary font-black text-xl opacity-50 leading-none">{targetLetters}</span>
-                   <span className="text-[7px] font-black tracking-widest text-text-secondary uppercase opacity-30 mt-0.5 leading-none">CEL 70%</span>
+            {gameMode === 'hardcore' ? (() => {
+              const hardcoreMinReached = possibleAnswers.length > 0 && foundWords.length >= Math.ceil(possibleAnswers.length * 0.5);
+              return (
+                <div className="flex flex-col items-end min-w-[150px]">
+                  <span className={`text-[10px] font-black tracking-[0.2em] uppercase mb-1 leading-none transition-colors duration-300 ${hardcoreMinReached ? 'text-green-400' : 'text-orange-300/70'}`}>
+                    ODGADNIĘTE SŁOWA:
+                  </span>
+                  <div className="flex items-baseline gap-2">
+                    <span className={`text-4xl font-black font-mono transition-colors duration-500 leading-none ${hardcoreMinReached ? 'text-green-400' : 'text-orange-400'}`}>
+                      {foundWords.length}
+                    </span>
+                    <span className="text-text-secondary font-black text-xl opacity-30 leading-none">/</span>
+                    <div className="flex flex-col">
+                      <span className={`font-black text-xl leading-none transition-colors duration-300 ${hardcoreMinReached ? 'text-green-400/70' : 'text-orange-300/60'}`}>?</span>
+                      <span className={`text-[7px] font-black tracking-widest uppercase mt-0.5 leading-none transition-colors duration-300 ${
+                        hardcoreMinReached ? 'text-green-400 opacity-100' : 'text-text-secondary opacity-40'
+                      }`}>
+                        {foundLettersInLevel} LIT. • {hardcoreMinReached ? 'MINIMUM 50% OSIĄGNIĘTE ✓' : 'CEL UKRYTY'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })() : gameMode === 'solo' ? (
+              <div className="flex flex-col items-end min-w-[150px]">
+                 <span className="text-[10px] font-black tracking-[0.2em] text-text-secondary uppercase opacity-50 mb-1 leading-none">ZDOBYTE LITERY:</span>
+                 <div className="flex items-baseline gap-2">
+                   <span className={`text-4xl font-black font-mono transition-colors duration-500 leading-none ${completionRate >= 70 ? 'text-green-500' : 'text-accent-red'}`}>
+                      {foundLettersInLevel}
+                   </span>
+                   <span className="text-text-secondary font-black text-xl opacity-30 leading-none">/</span>
+                   <div className="flex flex-col">
+                     <span className="text-text-secondary font-black text-xl opacity-50 leading-none">{targetLetters}</span>
+                     <span className="text-[7px] font-black tracking-widest text-text-secondary uppercase opacity-30 mt-0.5 leading-none">CEL 70%</span>
+                   </div>
                  </div>
-               </div>
-            </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto -mr-2 pr-3 pt-2 overflow-x-hidden">
@@ -8809,12 +13691,74 @@ export default function App() {
                 width: '100%'
               }}
             >
-              {possibleAnswers.map((word) => {
+              {gameMode === 'hardcore' ? (
+                foundWords.length === 0 ? (
+                  <div className="col-span-full flex flex-col items-center justify-center py-16 px-6 rounded-2xl border-2 border-dashed border-orange-500/25 bg-black/25 text-center gap-3">
+                    <Skull className="w-10 h-10 text-orange-400/70" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-black tracking-[0.25em] text-orange-300 uppercase">
+                        TRYB HARDCORE • PLANSZA UKRYTA
+                      </p>
+                      <p className="text-[11px] font-bold text-text-secondary/60 uppercase tracking-wider">
+                        Brak informacji o liczbie haseł i długości słów — odgadnięte hasła pojawią się tutaj!
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  foundWords.map((fw) => {
+                    const isMasterCard = fw.word === currentLevel.masterWord;
+                    return (
+                      <motion.div
+                        key={fw.word}
+                        initial={{ opacity: 0, scale: 0.85, y: 8 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        transition={{ type: 'spring', stiffness: 320, damping: 24 }}
+                        className={`relative z-10 flex flex-col items-center justify-center rounded-xl border-2 px-3 shadow-[0_0_20px_rgba(234,88,12,0.28)] ${
+                          isMasterCard
+                            ? 'bg-gradient-to-br from-orange-600 via-red-600 to-rose-700 border-yellow-400 text-white'
+                            : isHolidayActive
+                              ? 'bg-gradient-to-br from-red-700 to-red-800 border-yellow-400/80 text-white'
+                              : isEasterActive
+                                ? 'bg-gradient-to-br from-violet-600 via-purple-700 to-fuchsia-700 border-amber-300/85 text-white shadow-[0_0_20px_rgba(192,132,252,0.35)]'
+                                : isValentineActive
+                                  ? 'bg-gradient-to-br from-rose-600 via-pink-700 to-rose-800 border-amber-200/85 text-white shadow-[0_0_20px_rgba(244,63,94,0.4)]'
+                                  : 'bg-accent-red border-orange-400/70 text-white'
+                        }`}
+                        style={{ height: `${wordHeight}px` }}
+                      >
+                        {isMasterCard && (
+                          <div className="absolute top-1 right-1 z-20">
+                            <Crown className="w-3.5 h-3.5 text-yellow-300 drop-shadow" />
+                          </div>
+                        )}
+                        <div
+                          className="font-black tracking-[0.1em] font-mono leading-none whitespace-nowrap text-center px-1 text-white"
+                          style={{
+                            fontSize: `calc(${fw.word.length > 10 ? Math.max(0.7, 1.8 - (fw.word.length - 10) * 0.1) : (fw.word.length > 7 ? 1.6 : 2.25)}rem * ${wordScale})`,
+                            maxWidth: '100%',
+                            overflow: 'hidden'
+                          }}
+                        >
+                          {fw.word}
+                        </div>
+                        <motion.div
+                          initial={{ opacity: 0, scale: 0.8 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          className={`${isCompactLayout ? 'text-[9px]' : 'text-xs'} font-black mt-1 truncate max-w-[95%] opacity-100 px-2 py-0.5 rounded bg-black/60 text-white border border-white/10 uppercase tracking-tight flex items-center gap-1.5 shadow-sm`}
+                        >
+                          <UserBadges username={fw.user} size="w-3.5 h-3.5" />
+                          <span className="truncate">{fw.user}</span>
+                        </motion.div>
+                      </motion.div>
+                    );
+                  })
+                )
+              ) : possibleAnswers.map((word, wordIdx) => {
                 const foundData = foundWords.find(fw => fw.word === word);
                 const revealedIndices = hints[word] || [];
-                const specialType = gameMode === 'holiday' ? null : specialWords[word];
-                const isFrozen = gameMode !== 'holiday' && frozenWords[word] && Date.now() < frozenWords[word];
-                const solverTeam = (isArenaMode && foundData) 
+                const specialType = (gameMode === 'holiday' || gameMode === 'easter' || gameMode === 'valentine') ? null : specialWords[word];
+                const isFrozen = gameMode !== 'holiday' && gameMode !== 'easter' && gameMode !== 'valentine' && frozenWords[word] && Date.now() < frozenWords[word];
+                const solverTeam = ((gameMode === 'teams' || gameMode === 'holiday') && foundData) 
                   ? (foundData.team || getPlayerTeam(foundData.user)) 
                   : null;
                 const isAdrenaline = Boolean(gameMode === 'teams' && activeAdrenaline && activeAdrenaline.word === word && !foundData);
@@ -8834,16 +13778,39 @@ export default function App() {
                 const presentSecondsLeft = activePresent
                   ? Math.max(1, Math.ceil((activePresent.exclusiveUntil - holidayNow) / 1000))
                   : 0;
+                const isValentineAmorField = gameMode === 'valentine' && !foundData && valentineAmorWords.includes(word);
+
+                const gridCols = isArenaMode ? Math.max(4, wordCols) : wordCols;
+                const wordRow = Math.floor(wordIdx / gridCols);
+                const wordCol = wordIdx % gridCols;
+                const waveDelay = wordRow * 0.045 + Math.abs(wordCol - (gridCols - 1) / 2) * 0.035;
+                const blastDirX = (wordCol - (gridCols - 1) / 2) * 10;
+                const blastDirY = wordIdx % 2 === 0 ? -12 : 10;
+                const blastTilt = (wordIdx % 2 === 0 ? -1 : 1) * (4 + (wordIdx % 3) * 2.5);
+                const baseScale = foundData ? 1 : (isFrozen || isHolidaySnowFrozen) ? 0.96 : 0.98;
+                const baseY = foundData ? 0 : 2;
                 
                 return (
                   <motion.div
                     key={word}
                     initial={false}
-                    animate={{ 
-                      scale: foundData ? 1 : (isFrozen || isHolidaySnowFrozen) ? 0.96 : 0.98,
-                      y: foundData ? 0 : 2
+                    animate={easterStinkExplosion.show ? {
+                      scale: [baseScale, baseScale * 1.1, baseScale * 0.93, baseScale * 1.03, baseScale],
+                      x: [0, blastDirX, -blastDirX * 0.5, blastDirX * 0.2, 0],
+                      y: [baseY, baseY + blastDirY, baseY - blastDirY * 0.4, baseY],
+                      rotate: [0, blastTilt, -blastTilt * 0.55, blastTilt * 0.2, 0]
+                    } : {
+                      scale: baseScale,
+                      x: 0,
+                      y: baseY,
+                      rotate: 0
                     }}
-                    className={`relative z-10 flex flex-col items-center justify-center rounded-xl border-2 transition-all duration-300 px-3
+                    transition={easterStinkExplosion.show
+                      ? { duration: 0.7, delay: waveDelay, ease: 'easeOut' }
+                      : { duration: 0.2 }}
+                    className={`relative z-10 flex flex-col items-center justify-center rounded-xl border-2 transition-all duration-300 px-3 ${
+                      easterStinkExplosion.show ? 'ring-2 ring-lime-400/80 shadow-[0_0_24px_rgba(163,230,53,0.55)]' : ''
+                    }
                       ${foundData 
                         ? gameMode === 'holiday'
                           ? foundData.isCoal
@@ -8861,7 +13828,15 @@ export default function App() {
                             : 'bg-accent-red border-accent-red text-white shadow-[0_0_20px_rgba(230,57,70,0.3)]'
                           : isHolidayActive
                             ? 'bg-gradient-to-br from-red-700 to-red-800 border-yellow-400/80 text-white shadow-[0_0_20px_rgba(250,204,21,0.3)]'
-                            : 'bg-accent-red border-accent-red text-white shadow-[0_0_20px_rgba(230,57,70,0.3)]' 
+                            : isEasterActive
+                              ? 'bg-gradient-to-br from-violet-600 via-purple-700 to-fuchsia-700 border-amber-300/85 text-white shadow-[0_0_20px_rgba(192,132,252,0.35)]'
+                              : isValentineActive
+                                ? foundData.isAmorField
+                                  ? 'bg-gradient-to-br from-rose-600 via-pink-700 to-amber-600 border-amber-200 text-white shadow-[0_0_24px_rgba(251,191,36,0.5)]'
+                                  : 'bg-gradient-to-br from-rose-600 via-pink-700 to-rose-800 border-amber-200/85 text-white shadow-[0_0_20px_rgba(244,63,94,0.38)]'
+                                : 'bg-accent-red border-accent-red text-white shadow-[0_0_20px_rgba(230,57,70,0.3)]' 
+                        : isValentineAmorField
+                        ? 'bg-gradient-to-br from-rose-950/90 via-[#380B24] to-amber-950/75 border-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.55)] ring-2 ring-rose-400/80 animate-pulse'
                         : isHolidaySnowFrozen
                         ? 'bg-cyan-950/85 border-cyan-400 shadow-[0_0_22px_rgba(34,211,238,0.55)] ring-2 ring-cyan-300/60'
                         : activePresent
@@ -8888,12 +13863,15 @@ export default function App() {
                         : specialType === 'DARKNESS' ? 'bg-purple-900/20 border-purple-500/50'
                         : specialType === 'TRAP' ? 'bg-neutral-900 border-red-900/50'
                         : specialType === 'MYSTERY' ? 'bg-white/10 border-white/30 skew-x-1'
-                        : specialType === 'SHIELD' ? 'bg-indigo-900/20 border-indigo-400/50 shadow-[0_0_15px_rgba(129,140,248,0.3)]'
                         : specialType === 'LEADER_BLOCK' ? 'bg-red-900/20 border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.3)]'
                         : specialType === 'SELF_STUN' ? 'bg-pink-900/20 border-pink-500/50 shadow-[0_0_15px_rgba(236,72,153,0.3)]'
                         : isHolidayActive
                           ? 'bg-[#0C2217]/95 border-emerald-600/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                          : 'bg-bg-card/50 border-border-color'
+                          : isEasterActive
+                            ? 'bg-[#1A152B]/95 border-violet-400/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                            : isValentineActive
+                              ? 'bg-[#220B17]/95 border-rose-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                              : 'bg-bg-card/50 border-border-color'
                       }
                       ${!foundData && specialType && !isAdrenaline ? 'animate-pulse' : ''}
                     `}
@@ -8925,6 +13903,23 @@ export default function App() {
                           />
                         </div>
                       </motion.div>
+                    )}
+                    {isValentineAmorField && (
+                      <>
+                        <div className="absolute top-1 right-1 z-20">
+                          <motion.div
+                            animate={{ scale: [1, 1.2, 1] }}
+                            transition={{ duration: 0.9, repeat: Infinity }}
+                            className="w-6 h-6 rounded-full bg-gradient-to-br from-rose-500 to-amber-400 border border-amber-100 flex items-center justify-center shadow-[0_0_12px_rgba(251,191,36,0.85)] text-xs"
+                            title="Pole Amora! Tylko osoby w związku mogą odgadnąć (+5% pulsu)"
+                          >
+                            🏹
+                          </motion.div>
+                        </div>
+                        <span className="text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded flex items-center gap-1 mb-0.5 border bg-rose-950/90 text-amber-200 border-amber-300/65 shadow-sm">
+                          💘 POLE AMORA (+5% • TYLKO PARY)
+                        </span>
+                      </>
                     )}
                     {isHolidayCoal && !foundData && (
                       <>
@@ -9001,7 +13996,6 @@ export default function App() {
                         {specialType === 'STORM' && <div className="w-7 h-7 bg-orange-500 rounded-full flex items-center justify-center shadow-lg border-2 border-bg-main"><Wind className="w-4 h-4 text-white" /></div>}
                         {specialType === 'DARKNESS' && <div className="w-7 h-7 bg-purple-600 rounded-full flex items-center justify-center shadow-lg border-2 border-bg-main"><Ghost className="w-4 h-4 text-white" /></div>}
                         {specialType === 'TRAP' && <div className="w-7 h-7 bg-neutral-700 rounded-full flex items-center justify-center shadow-lg border-2 border-bg-main"><Skull className="w-4 h-4 text-white" /></div>}
-                        {specialType === 'SHIELD' && <div className="w-7 h-7 bg-indigo-500 rounded-full flex items-center justify-center shadow-lg border-2 border-bg-main"><ShieldCheck className="w-4 h-4 text-white" /></div>}
                         {specialType === 'LEADER_BLOCK' && <div className="w-7 h-7 bg-red-600 rounded-full flex items-center justify-center shadow-lg border-2 border-bg-main"><UserMinus className="w-4 h-4 text-white" /></div>}
                         {specialType === 'SELF_STUN' && <div className="w-7 h-7 bg-pink-500 rounded-full flex items-center justify-center shadow-lg border-2 border-bg-main"><AlertCircle className="w-4 h-4 text-white" /></div>}
                         {specialType === 'FROST_BITE' && <div className="w-7 h-7 bg-blue-600 rounded-full flex items-center justify-center shadow-lg border-2 border-bg-main"><Snowflake className="w-4 h-4 text-white" /></div>}
@@ -9030,8 +14024,8 @@ export default function App() {
                           ? 'text-white'
                           : (isFrozen || isHolidaySnowFrozen)
                             ? 'text-cyan-200 opacity-35'
-                            : isHolidayActive
-                              ? 'text-yellow-400 font-bold'
+                            : isHolidayActive || isEasterActive || isValentineActive
+                              ? 'text-amber-200 font-bold'
                               : 'text-accent-red font-bold'
                       }`}
                       style={{ 
@@ -9078,6 +14072,9 @@ export default function App() {
                         {gameMode === 'holiday' && foundData.isCoal && (
                           <span className="shrink-0">🪨</span>
                         )}
+                        {gameMode === 'valentine' && foundData.isAmorField && (
+                          <span className="shrink-0 text-amber-200" title="Pole Amora (+5% pulsu)">🏹</span>
+                        )}
                         <UserBadges username={foundData.user} size="w-3.5 h-3.5" />
                         <span className="truncate">{foundData.user}</span>
                       </motion.div>
@@ -9093,18 +14090,30 @@ export default function App() {
         <aside className={`relative z-20 w-96 hidden lg:flex flex-col border rounded-2xl overflow-hidden shadow-2xl ${
           isHolidayActive
             ? 'bg-[#091A12]/95 border-yellow-500/30'
-            : 'bg-[#18181b] border-white/10'
+            : isEasterActive
+              ? 'bg-[#141024]/95 border-violet-400/30'
+              : isValentineActive
+                ? 'bg-[#160810]/95 border-rose-400/30'
+                : 'bg-[#18181b] border-white/10'
         }`}>
           {/* Top Instruction & Feedback Area (MOVED FROM BOTTOM) */}
           <div className={`h-28 border-b flex flex-col items-center justify-center relative overflow-hidden shadow-lg shrink-0 ${
             isHolidayActive
               ? 'bg-[#0E261A] border-yellow-500/20'
-              : 'bg-[#1f1f23] border-white/10'
+              : isEasterActive
+                ? 'bg-[#1E1833] border-violet-400/20'
+                : isValentineActive
+                  ? 'bg-[#210C18] border-rose-400/20'
+                  : 'bg-[#1f1f23] border-white/10'
           }`}>
             <div className="w-full h-full flex flex-col items-center justify-center px-4 text-center">
-              {gameMode !== 'holiday' && (levelIndex + 1 >= 10 || levelIndex + 1 >= 16) ? (
+              {gameMode !== 'holiday' && gameMode !== 'easter' && gameMode !== 'valentine' && (
+                gameMode === 'hardcore'
+                  ? levelIndex + 1 >= 10
+                  : (levelIndex + 1 >= 10 || levelIndex + 1 >= 16)
+              ) ? (
                 <div className="flex flex-col gap-2">
-                  {levelIndex + 1 >= 10 && (
+                  {(gameMode === 'hardcore' ? levelIndex + 1 >= 20 : levelIndex + 1 >= 10) && (
                     <motion.span 
                       key={`false-${masterWordFound}`}
                       initial={{ opacity: 0, scale: 0.9 }}
@@ -9115,12 +14124,12 @@ export default function App() {
                         ? decoyItems.length > 1
                           ? `✅ LITERY "${decoyItems.map(d => d.char).join(', ')}" BYŁY FAŁSZYWE!`
                           : `✅ LITERA "${decoyItems[0]?.char}" BYŁA FAŁSZYWA!` 
-                        : levelIndex + 1 >= 45 
+                        : (gameMode !== 'hardcore' && levelIndex + 1 >= 45)
                           ? "⚠️ DWIE LITERY SĄ FAŁSZYWE!" 
                           : "⚠️ JEDNA LITERA JEST FAŁSZYWA!"}
                     </motion.span>
                   )}
-                  {levelIndex + 1 >= 16 && (
+                  {(gameMode === 'hardcore' ? levelIndex + 1 >= 10 : levelIndex + 1 >= 16) && (
                     <motion.span 
                       key={`hidden-${masterWordFound}`}
                       initial={{ opacity: 0, scale: 0.9 }}
@@ -9131,7 +14140,7 @@ export default function App() {
                         ? hiddenItems.length > 1 
                           ? `✅ LITERY "${hiddenItems.map(h => h.char).join(', ')}" BYŁY UKRYTE!`
                           : `✅ LITERA "${hiddenItems[0]?.char}" BYŁA UKRYTA!` 
-                        : levelIndex + 1 >= 30 
+                        : (gameMode !== 'hardcore' && levelIndex + 1 >= 30)
                           ? "❓ DWIE LITERY SĄ UKRYTE!" 
                           : "❓ JEDNA LITERA JEST UKRYTA!"}
                     </motion.span>
@@ -9139,14 +14148,41 @@ export default function App() {
                 </div>
               ) : (
                 <div className="text-[11px] font-black text-white tracking-[0.18em] uppercase flex flex-col items-center gap-1.5 px-4 text-center">
-                  <span className="text-[#bf94ff] drop-shadow-md leading-tight">
-                    {gameMode === 'holiday' ? '🎄 ZBIERAJCIE PREZENTY I ❄️ PŁATKI!' : 'WPISUJ HASŁA NA CZACIE TWITCH'}
+                  <span className={gameMode === 'hardcore' ? 'text-orange-400 drop-shadow-md leading-tight' : gameMode === 'easter' ? 'text-amber-300 drop-shadow-md leading-tight' : gameMode === 'valentine' || isValentineActive ? 'text-rose-200 drop-shadow-md leading-tight' : 'text-[#bf94ff] drop-shadow-md leading-tight'}>
+                    {gameMode === 'holiday'
+                      ? '🎄 ZBIERAJCIE PREZENTY I ❄️ PŁATKI!'
+                      : gameMode === 'easter'
+                        ? (teamRound === 1 ? '🥚 ZNAJDŹCIE UKRYTE JAJKO!' : `💣 ${easterEggHolder || 'GRACZ'}: ZGADNIJ SŁOWO!`)
+                        : gameMode === 'valentine'
+                          ? `💘 ODPOWIADA ${teamRound % 2 === 1 ? 'PARTNER #1' : 'PARTNER #2'}${valentineAmor ? ` • AMOR (!arrow)` : ''}`
+                          : gameMode === 'hardcore'
+                            ? '💀 HARDCORE • BRAK BONUSÓW I KAR'
+                            : 'WPISUJ HASŁA NA CZACIE TWITCH'}
                   </span>
                   {gameMode === 'holiday' && (
                     <span className="text-[9px] font-bold text-cyan-200/80 tracking-wider">
                       {teamRound === 1
                         ? '4 PŁATKI = ⚪ ŚNIEŻKA • MVP I !snow OD 2. RUNDY'
                         : '4 PŁATKI = ⚪ ŚNIEŻKA • MVP UŻYWA !snow'}
+                    </span>
+                  )}
+                  {gameMode === 'easter' && (
+                    <span className="text-[9px] font-bold text-violet-200/80 tracking-wider tabular-nums">
+                      {teamRound === 1
+                        ? 'ZNALAZCA WSKAŻE OFIARĘ KOMENDĄ !cel PO RUNDZIE'
+                        : `PODANIE DAJE +10s (BEZ RESETU) • <10s = 30% SŁÓW`}
+                    </span>
+                  )}
+                  {gameMode === 'valentine' && (
+                    <span className="text-[9px] font-bold text-rose-200/80 tracking-wider">
+                      {valentineAmor
+                        ? `💘 AMOR ${valentineAmor.username}: ${valentineAmor.arrows} 🏹 (${valentineAmor.chargeWords}/2) • !arrow = +5% TYLKO DLA PAR`
+                        : '+LITERY% DO PULSU • 0 ODPOWIEDZI = -20% (0% → KAWALEROWIE)'}
+                    </span>
+                  )}
+                  {gameMode === 'hardcore' && (
+                    <span className="text-[9px] font-bold text-orange-200/70 tracking-wider">
+                      LICZBA HASEŁ I DŁUGOŚĆ SŁÓW SĄ UKRYTE
                     </span>
                   )}
                 </div>
@@ -9206,7 +14242,11 @@ export default function App() {
           <div className={`p-4 border-b flex items-center justify-between ${
             isHolidayActive
               ? 'border-yellow-500/20 bg-[#091A12]'
-              : 'border-white/10 bg-[#18181b]'
+              : isEasterActive
+                ? 'border-violet-400/20 bg-[#141024]'
+                : isValentineActive
+                  ? 'border-rose-400/20 bg-[#160810]'
+                  : 'border-white/10 bg-[#18181b]'
           }`}>
             <div className="flex items-center gap-2">
               <FaTwitch className={`w-4 h-4 ${isConnected ? 'text-[#9146ff]' : 'text-neutral-700'}`} />
@@ -9241,7 +14281,13 @@ export default function App() {
                               ? 'bg-red-600/25 border-yellow-400/45 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(239,68,68,0.25)]'
                               : msg.team === 'grinch'
                                 ? 'bg-emerald-600/25 border-lime-400/45 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(34,197,94,0.25)]'
-                                : 'bg-green-500/20 border-green-500/40 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(34,197,94,0.1)]' 
+                                  : msg.team === 'valentine_pair'
+                                    ? 'bg-rose-600/25 border-rose-400/45 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(244,63,94,0.25)]'
+                                    : msg.team === 'valentine_amor'
+                                      ? 'bg-pink-600/25 border-pink-300/50 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(244,114,182,0.25)]'
+                                      : msg.team === 'valentine_bachelor'
+                                        ? 'bg-amber-500/20 border-amber-300/45 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(251,191,36,0.2)]'
+                                        : 'bg-green-500/20 border-green-500/40 -mx-4 px-4 py-2.5 !border-y shadow-[0_0_15px_rgba(34,197,94,0.1)]' 
                         : ''
                     }`}
                   >
@@ -9266,6 +14312,21 @@ export default function App() {
                           GRINCH
                         </span>
                       )}
+                      {msg.team === 'valentine_pair' && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/45 text-[8px] font-black uppercase tracking-wider">
+                          💘 PARA
+                        </span>
+                      )}
+                      {msg.team === 'valentine_amor' && (
+                        <span className="px-1.5 py-0.5 rounded bg-pink-500/25 text-pink-200 border border-pink-300/50 text-[8px] font-black uppercase tracking-wider">
+                          💘 AMOR
+                        </span>
+                      )}
+                      {msg.team === 'valentine_bachelor' && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-300/45 text-[8px] font-black uppercase tracking-wider">
+                          🏹 KAWALER
+                        </span>
+                      )}
                       {msg.team === 'spectator' && (
                         <span className="px-1.5 py-0.5 rounded bg-white/5 text-white/40 border border-white/10 text-[8px] font-black uppercase tracking-wider">
                           KIBIC
@@ -9283,7 +14344,13 @@ export default function App() {
                                 ? 'text-yellow-300 font-black tracking-tight scale-105 origin-left inline-block'
                                 : msg.team === 'grinch'
                                   ? 'text-lime-300 font-black tracking-tight scale-105 origin-left inline-block'
-                                  : 'text-green-400 font-black tracking-tighter scale-110 origin-left inline-block' 
+                                  : msg.team === 'valentine_pair'
+                                    ? 'text-rose-300 font-black tracking-tight scale-105 origin-left inline-block'
+                                    : msg.team === 'valentine_amor'
+                                      ? 'text-pink-300 font-black tracking-tight scale-105 origin-left inline-block'
+                                      : msg.team === 'valentine_bachelor'
+                                        ? 'text-amber-300 font-black tracking-tight scale-105 origin-left inline-block'
+                                        : 'text-green-400 font-black tracking-tighter scale-110 origin-left inline-block' 
                           : 'text-text-secondary'
                       } font-medium`}>
                         {msg.message}
@@ -9297,7 +14364,7 @@ export default function App() {
             )}
           </div>
         </aside>
-      </main>
+      </motion.main>
 
       <style dangerouslySetInnerHTML={{ __html: `
         .custom-scrollbar::-webkit-scrollbar {

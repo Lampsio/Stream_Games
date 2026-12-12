@@ -1,4 +1,20 @@
-[
+[{
+    "version": "0.2.9",
+    "date": "2026-12-12",
+    "title": "Aktualizacja Trybow , Widoku, Poprawek oraz przyszlych trybów",
+    "changes": [
+      "Nowy Tryb Gry: HARDCORE",
+      "Hardcore: dodano rekord świata w statystykach dla trybu Hardcore",
+      "Usunieto bonusy Tarcz w każdym trybie gierki, jak i statystykę tarcz",
+      "Zmieniono Wygląd głownego Menu",
+      "Dodano zapowiedzi w menu głównym o nadchodzących edycjach gierki",
+      "Dodano Edycje Wielkanocną oraz Walentynkową, które aktywują sie automatycznie w wyznaczonym okresie wraz z nową zawartością jaką dodaja",
+      "Każda Edycja Specjalna posiada wlasny ranking, który jest wyświetlany w statystykach tylko w okresie trwania edycji",
+      "Dzieci vs Grinch: Od teraz aby wygrać drużyna potrzebuje 8 prezentów zamiast 10",
+      "Dzieci vs Grinch: Komenda !snow od teraz nie tylko zamraża najdłuższe słowo, ale także zamraża pasek postepu drużny przeciwnej na 10 sekund, drużyna nadal może zgadywać ale pasek nie rusza sie",
+      "Edycja Świąteczna: Nowa muzyka w tle w trakcie trwania edycji świątecznej"
+    ]
+},
   {
     "version": "0.2.8",
     "date": "2026-12-04",
