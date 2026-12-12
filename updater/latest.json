@@ -1,31 +1,43 @@
 {
   "version": "0.2.9",
   "notes": "See the assets below to download the latest version.",
-  "pub_date": "2026-12-04T12:56:41.196Z",
+  "pub_date": "2026-12-12T12:01:06.043Z",
   "platforms": {
-    "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTXlIbnBncU0xWkdTQ0g3WmRpTzRDTDZNcUtOeWxSMWpYUS9Fd0NkTEc3V0lTUFBRbGx6WW9FVEg1SUtZVHVLNE45V0tjbXlMU2lyNlgybzNrRWZhT0E4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzg4OTc4CWZpbGU6c2xvd2thXzAuMi44X2FtZDY0LkFwcEltYWdlCkozM1NBZ2hMQXB6MVR3eUJFWnBVSjdvTTZFTExEYkxZUXpjaVRzNlNnZkZEeFdicTV4WGxSVzJoOG9kQVBaSHpOWXRpakQvUVpjUjFQR3V5ZnhPK0RBPT0K",
-      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.8/slowka_0.2.8_amd64.AppImage"
-    },
-    "linux-x86_64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTXlIbnBncU0xWkdTQ0g3WmRpTzRDTDZNcUtOeWxSMWpYUS9Fd0NkTEc3V0lTUFBRbGx6WW9FVEg1SUtZVHVLNE45V0tjbXlMU2lyNlgybzNrRWZhT0E4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzg4OTc4CWZpbGU6c2xvd2thXzAuMi44X2FtZDY0LkFwcEltYWdlCkozM1NBZ2hMQXB6MVR3eUJFWnBVSjdvTTZFTExEYkxZUXpjaVRzNlNnZkZEeFdicTV4WGxSVzJoOG9kQVBaSHpOWXRpakQvUVpjUjFQR3V5ZnhPK0RBPT0K",
-      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.8/slowka_0.2.8_amd64.AppImage"
-    },
-    "linux-x86_64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTS9jUTlyUGo0aVhldStrV1lEQm5aUjRlU1hNVmNyVWZpZ0d4U0pWNHQyaW9mUGJMb3FlYlp1d1B1ZWU0VnVhQWVab1k4d3E3UThhaXVIa1pwNjEyandzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzg4OTc4CWZpbGU6c2xvd2thXzAuMi44X2FtZDY0LmRlYgoyZGFmV2NjTTh5OVV1MlcxT3ZMSDg2V2RJQjNkaWhSbGRYOFlHVFFRWTU4UHBmRDRZUC9GU2wvR21GSEhEcDZZcFlTMUxjS3pocURjVHBsbVVuT2FEdz09Cg==",
-      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.8/slowka_0.2.8_amd64.deb"
-    },
-    "linux-x86_64-rpm": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTTM1MWlycmlkVUFqLzJuQmtTRk9QSkY0TExubE5vZjRiYlVMRmc3M3V5c1YxSVpINFVtODhrME9ja2Q5clpueVNralBiQjV0VVM5MFlpbi83bldSVEFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzg4OTc4CWZpbGU6c2xvd2thLTAuMi44LTEueDg2XzY0LnJwbQpqOW1ZaVpKK0hnVFFEK0xpNHl5cG1RZHFJZi8vZTViL09qNDNwdGdPcGoyeldVbTBiOGdoT0VjWVNMZTZ5UVhueDdQaG9vK011MEFoK1F1TE90Q2VEZz09Cg==",
-      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.8/slowka-0.2.8-1.x86_64.rpm"
-    },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTThWQkpZa1Z0YkxnOVBkY3gyMXN6aDVET3Y2UG9aUTN4cGlEZDZ1REQydmJzMEJNR09NczhmaEJPY0VLakFwTEdhR2hpU25pZ1dJK05LZFJFYkpKaUFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzg4OTk1CWZpbGU6c2xvd2thLmFwcC50YXIuZ3oKc05DNWtQNnhEQVNEeDdaNWk5WStFdlduZFBJdm1md3BmWDRTY3hvRml2N2p4TWxLd2NBZ3dnU0ljaUZzaUZ3eUptK1JhNkRZdElmWnJnNFd0cnpNRFE9PQo=",
-      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.8/slowka_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTTNuRHJrb1VqUFR2TnF4ZDdad1pmWXVRNkRSWXpqZzZPNmhSdkczSzJRbzBJcENCL085UGwrV1dRc3ZiamZueGptakxjblVEVGJXWGZaeVdkOEpUcndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc2NzEwCWZpbGU6c2xvd2thLmFwcC50YXIuZ3oKQkJDd1hwdm9DKzFVNXhMa3lGT1pwaUNWa0diN2FyQTEvSld4ajdZZDVGVHUrNGJobHB4QXNyR2RvZkxERDhmQjQ0djc2NXJmSFJhNVJoS2pvYVp2Qmc9PQo=",
+      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.9/slowka_aarch64.app.tar.gz"
     },
     "darwin-aarch64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTThWQkpZa1Z0YkxnOVBkY3gyMXN6aDVET3Y2UG9aUTN4cGlEZDZ1REQydmJzMEJNR09NczhmaEJPY0VLakFwTEdhR2hpU25pZ1dJK05LZFJFYkpKaUFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzg4OTk1CWZpbGU6c2xvd2thLmFwcC50YXIuZ3oKc05DNWtQNnhEQVNEeDdaNWk5WStFdlduZFBJdm1md3BmWDRTY3hvRml2N2p4TWxLd2NBZ3dnU0ljaUZzaUZ3eUptK1JhNkRZdElmWnJnNFd0cnpNRFE9PQo=",
-      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.8/slowka_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTTNuRHJrb1VqUFR2TnF4ZDdad1pmWXVRNkRSWXpqZzZPNmhSdkczSzJRbzBJcENCL085UGwrV1dRc3ZiamZueGptakxjblVEVGJXWGZaeVdkOEpUcndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc2NzEwCWZpbGU6c2xvd2thLmFwcC50YXIuZ3oKQkJDd1hwdm9DKzFVNXhMa3lGT1pwaUNWa0diN2FyQTEvSld4ajdZZDVGVHUrNGJobHB4QXNyR2RvZkxERDhmQjQ0djc2NXJmSFJhNVJoS2pvYVp2Qmc9PQo=",
+      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.9/slowka_aarch64.app.tar.gz"
+    },
+    "linux-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTTQ0RVNjV3ZZUlZVb3VVbmxXai9haDFlbE9zVU1JWFJiZ3k5NG5ubng5VEl1UkRhVFY3VWdtTlN4QUFibEN5Z0RNKzc0TExvTitJYUFlL0pRWW9LNlFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc2Nzc3CWZpbGU6c2xvd2thXzAuMi45X2FtZDY0LkFwcEltYWdlCmVjZXAvQ3VaL096OFZ6UG5zNkI5Ui9BVnB0cm9hVzBkN3lhaTFkTENJaktJUm5DWUdDblRVMnN0enQ3ai9uMVl3Uk9XZjRTOXVpT3A4YWMvcVBCVENnPT0K",
+      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.9/slowka_0.2.9_amd64.AppImage"
+    },
+    "linux-x86_64-appimage": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTTQ0RVNjV3ZZUlZVb3VVbmxXai9haDFlbE9zVU1JWFJiZ3k5NG5ubng5VEl1UkRhVFY3VWdtTlN4QUFibEN5Z0RNKzc0TExvTitJYUFlL0pRWW9LNlFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc2Nzc3CWZpbGU6c2xvd2thXzAuMi45X2FtZDY0LkFwcEltYWdlCmVjZXAvQ3VaL096OFZ6UG5zNkI5Ui9BVnB0cm9hVzBkN3lhaTFkTENJaktJUm5DWUdDblRVMnN0enQ3ai9uMVl3Uk9XZjRTOXVpT3A4YWMvcVBCVENnPT0K",
+      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.9/slowka_0.2.9_amd64.AppImage"
+    },
+    "linux-x86_64-deb": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTXlxT1VzUGJTZEZ6VWZjc1VIb3BIa1VucllKNHJwYmxvSWZMeHMreHkvUDJYWEdVQkYvQkNKeDNJd0FiM1l3dmdXeTQwQWVUK0NodWR3N01nRFZjYmdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc2Nzc3CWZpbGU6c2xvd2thXzAuMi45X2FtZDY0LmRlYgpXbmVqKzc0NnZrM3E5cHByQk5UaExHMGdocG8wMVRScTdNMENZaUx5ZlRmK0hxNTZ3dUNDa3pFU0h1YllUdzBWQ09JQXB5QmtRK1d5MlVKMDNDRGtDQT09Cg==",
+      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.9/slowka_0.2.9_amd64.deb"
+    },
+    "linux-x86_64-rpm": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTTVKV3I0ME80MDAxeFhzWnB3bm01QkUxeFhLUVBHSVRVZFhUa0M0ZGJFdm4vYi9DWk1LeXdacUo0b0dEVU1VQkJRQmQxdWU1aWZBZWUycCtMMUFQSEE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc2Nzc3CWZpbGU6c2xvd2thLTAuMi45LTEueDg2XzY0LnJwbQpTb04rVk1NS3N2MmRTc2FMNHgxZ3FhRXJFN3RWWHIyZklMa3p5aUlwK2VGK1RmdEhab2RJY1dUeWRzTHRWTUQwZ1ZESjhER2k4MjRzRzBVUlM4K0RBQT09Cg==",
+      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.9/slowka-0.2.9-1.x86_64.rpm"
+    },
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTXhERTVydWtFbmhNc0wvMjNTT0FxZStDVXB1L2F1b0xZTWVlY0ZueXBoQnBmcXlxcE9oZm5haDNXamZHcm4zM3BOUGNOVklNZm1IRGIvZ0xqbnZyc3c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc2ODYxCWZpbGU6c2xvd2thXzAuMi45X3g2NF9lbi1VUy5tc2kKS3FVUHk2R2hiMUNzSmhXVE9pYndNTmFwVThtNVFtWXBidVZ0R3ZFUm9WajZTaytvenBEQmlIUk9mZWVESGxtdFdFWnZuNmVIc2JsSUJiNTlJT2lDREE9PQo=",
+      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.9/slowka_0.2.9_x64_en-US.msi"
+    },
+    "windows-x86_64-msi": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTXhERTVydWtFbmhNc0wvMjNTT0FxZStDVXB1L2F1b0xZTWVlY0ZueXBoQnBmcXlxcE9oZm5haDNXamZHcm4zM3BOUGNOVklNZm1IRGIvZ0xqbnZyc3c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc2ODYxCWZpbGU6c2xvd2thXzAuMi45X3g2NF9lbi1VUy5tc2kKS3FVUHk2R2hiMUNzSmhXVE9pYndNTmFwVThtNVFtWXBidVZ0R3ZFUm9WajZTaytvenBEQmlIUk9mZWVESGxtdFdFWnZuNmVIc2JsSUJiNTlJT2lDREE9PQo=",
+      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.9/slowka_0.2.9_x64_en-US.msi"
+    },
+    "windows-x86_64-nsis": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTkFDc3l0UVljTTFqS212UU1CMWNhUW1GN0JMMmVFTHN4SnVuNnRyQTh3VGFqejZ5Nlg0aG90TjJBMTFUaXBCK0E0NWdSU2c3VzRVcitteEJjNC9iclV2S2RQVUNXYUEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc2ODYxCWZpbGU6c2xvd2thXzAuMi45X3g2NC1zZXR1cC5leGUKNVlrcVNjUlNPeS83cy9RYjY1WjZLNmlwS0ZKTDlxbmYvWlNJZldkNDFIak9Ld215ZlIvVmxxTWplVWNCOGhLcmZDb2FOYlN3WVJsSzFWSHJQdHRXREE9PQo=",
+      "url": "https://github.com/Lampsio/Stream_Games/releases/download/app-v0.2.9/slowka_0.2.9_x64-setup.exe"
     }
   }
 }
