@@ -419,7 +419,7 @@ export default function App() {
   const valentineAmorWordsRef = useRef<string[]>([]);
   const [valentineWinner, setValentineWinner] = useState<ValentineWinner | null>(null);
   const valentineWinnerRef = useRef<ValentineWinner | null>(null);
-  const [valentineLastEvent, setValentineLastEvent] = useState<{ type: 'pulse' | 'penalty' | 'divorce' | 'bachelor' | 'win'; message: string } | null>(null);
+  const [_valentineLastEvent, setValentineLastEvent] = useState<{ type: 'pulse' | 'penalty' | 'divorce' | 'bachelor' | 'win'; message: string } | null>(null);
   const valentineInitialPairCountRef = useRef<number>(0);
   const valentinePairRoundAnsweredRef = useRef<Record<string, number>>({});
   const valentineRoundStartPulseRef = useRef<Record<string, number>>({});
@@ -1187,11 +1187,7 @@ export default function App() {
     return Math.ceil(totalLettersInLevel * 0.7);
   }, [totalLettersInLevel]);
 
-  const currentLeader = useMemo(() => {
-    const players = Object.entries(sessionScores) as [string, number][];
-    if (players.length === 0) return null;
-    return players.sort((a, b) => b[1] - a[1])[0][0];
-  }, [sessionScores]);
+
 
   const exitToLobby = useCallback(() => {
     setGameState('lobby');
