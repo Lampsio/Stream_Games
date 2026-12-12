@@ -67,6 +67,7 @@ export interface ValentinePair {
   lastRoundPulseDelta?: number;
   lastRoundWords?: number;
   lastRoundMissedPenalty?: boolean;
+  lastRoundDecay?: number;
   lastRoundBrokeUp?: boolean;
   lastRoundResponder?: string;
 }
@@ -1597,6 +1598,7 @@ export default function App() {
     if (gameModeRef.current === 'valentine') {
       const roundNum = teamRoundRef.current;
       const isOddRound = roundNum % 2 === 1;
+      const roundDecay = roundNum >= 16 ? 20 : roundNum >= 10 ? 10 : 0;
       const newlyDivorced: ValentineBachelor[] = [];
       let penaltyCount = 0;
 
@@ -1608,44 +1610,41 @@ export default function App() {
         const wordsAnswered = valentinePairRoundAnsweredRef.current[pair.id] || 0;
         const startPulse = valentineRoundStartPulseRef.current[pair.id] ?? pair.pulse;
 
+        const missedPenalty = wordsAnswered === 0 ? 20 : 0;
         if (wordsAnswered === 0) {
           penaltyCount += 1;
-          const nextPulse = Math.max(0, pair.pulse - 20);
-          const totalDelta = nextPulse - startPulse;
-          if (nextPulse <= 0) {
-            newlyDivorced.push(
-              { username: pair.player1, score: pair.player1Score, origin: 'divorced', divorcedFromRound: roundNum },
-              { username: pair.player2, score: pair.player2Score, origin: 'divorced', divorcedFromRound: roundNum }
-            );
-            return {
-              ...pair,
-              pulse: 0,
-              alive: false,
-              eliminatedRound: roundNum,
-              lastRoundWords: 0,
-              lastRoundPulseDelta: totalDelta,
-              lastRoundMissedPenalty: true,
-              lastRoundBrokeUp: true,
-              lastRoundResponder: responder
-            };
-          }
+        }
+
+        const totalDrop = missedPenalty + roundDecay;
+        const nextPulse = Math.max(0, pair.pulse - totalDrop);
+        const totalDelta = nextPulse - startPulse;
+
+        if (nextPulse <= 0) {
+          newlyDivorced.push(
+            { username: pair.player1, score: pair.player1Score, origin: 'divorced', divorcedFromRound: roundNum },
+            { username: pair.player2, score: pair.player2Score, origin: 'divorced', divorcedFromRound: roundNum }
+          );
           return {
             ...pair,
-            pulse: nextPulse,
-            lastRoundWords: 0,
+            pulse: 0,
+            alive: false,
+            eliminatedRound: roundNum,
+            lastRoundWords: wordsAnswered,
             lastRoundPulseDelta: totalDelta,
-            lastRoundMissedPenalty: true,
-            lastRoundBrokeUp: false,
+            lastRoundMissedPenalty: wordsAnswered === 0,
+            lastRoundDecay: roundDecay,
+            lastRoundBrokeUp: true,
             lastRoundResponder: responder
           };
         }
 
-        const totalDelta = pair.pulse - startPulse;
         return {
           ...pair,
+          pulse: nextPulse,
           lastRoundWords: wordsAnswered,
           lastRoundPulseDelta: totalDelta,
-          lastRoundMissedPenalty: false,
+          lastRoundMissedPenalty: wordsAnswered === 0,
+          lastRoundDecay: roundDecay,
           lastRoundBrokeUp: false,
           lastRoundResponder: responder
         };
@@ -2911,6 +2910,7 @@ export default function App() {
       lastRoundPulseDelta: undefined,
       lastRoundWords: undefined,
       lastRoundMissedPenalty: undefined,
+      lastRoundDecay: undefined,
       lastRoundBrokeUp: undefined,
       lastRoundResponder: undefined
     }));
@@ -5846,7 +5846,7 @@ export default function App() {
                         <div className="bg-amber-950/25 border border-amber-300/30 p-4 rounded-2xl space-y-1.5">
                           <h4 className="text-xs font-black text-amber-200 uppercase">💓 3. ZMIANA CO RUNDĘ &amp; PULS 50%</h4>
                           <p className="text-[11px] text-text-secondary leading-relaxed">
-                            Partnerzy zgadują na zmianę (P1 w R1, R3...; P2 w R2, R4...). Start: <span className="text-white font-bold">50% pulsu</span> (+litery% za słowo, <span className="text-amber-200 font-bold">+5% extra za Pole Amora</span>, brak słowa = <span className="text-rose-400 font-bold">-20%</span>).
+                            Partnerzy zgadują na zmianę (P1 w R1, R3...; P2 w R2, R4...). Start: <span className="text-white font-bold">50% pulsu</span> (+litery% za słowo, <span className="text-amber-200 font-bold">+5% extra za Pole Amora</span>, brak słowa = <span className="text-rose-400 font-bold">-20%</span>). Od <span className="text-orange-300 font-bold">10. rundy</span> puls słabnie zawsze o <span className="text-orange-300 font-bold">-10%</span> na koniec rundy, a od <span className="text-red-400 font-bold">16. rundy o -20%</span>!
                           </p>
                         </div>
 
@@ -9330,7 +9330,7 @@ export default function App() {
                   <div className="bg-black/35 border border-amber-400/25 rounded-xl p-3.5 flex flex-col gap-1">
                     <span className="text-[10px] font-black text-amber-200 uppercase tracking-wider">💓 3. PULS 50% (+5% POLE)</span>
                     <p className="text-white/75 leading-relaxed">
-                      Partnerzy grają na zmianę (P1/P2). Słowo daje <span className="text-emerald-300 font-bold">+litery%</span> (Pole Amora tylko dla par i daje ekstra <span className="text-amber-200 font-bold">+5% pulsu</span>!), 0 słów = <span className="text-rose-400 font-bold">-20%</span>.
+                      Partnerzy grają na zmianę (P1/P2). Słowo daje <span className="text-emerald-300 font-bold">+litery%</span> (Pole Amora tylko dla par: ekstra <span className="text-amber-200 font-bold">+5%</span>!), 0 słów = <span className="text-rose-400 font-bold">-20%</span>. Od 10. rundy zawsze <span className="text-orange-300 font-bold">-10%</span>, a od 16. <span className="text-red-400 font-bold">-20%</span> na koniec rundy!
                     </p>
                   </div>
                   <div className="bg-black/35 border border-rose-300/25 rounded-xl p-3.5 flex flex-col gap-1">
@@ -10045,6 +10045,20 @@ export default function App() {
             <p className="text-xs font-bold text-rose-200/80 uppercase tracking-wider">
               Zgadnięcie słowa dodaje tyle % pulsu ile ma liter • Brak słowa = -20% pulsu (wyniki w podsumowaniu)
             </p>
+            {teamRound >= 10 && (
+              <div className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl border text-[11px] font-black uppercase tracking-wider ${
+                teamRound >= 16
+                  ? 'bg-red-500/25 border-red-400/65 text-red-200 shadow-[0_0_16px_rgba(239,68,68,0.28)]'
+                  : 'bg-orange-500/20 border-orange-400/55 text-orange-200'
+              }`}>
+                <span>{teamRound >= 16 ? '🔥' : '⚡'}</span>
+                <span>
+                  {teamRound >= 16
+                    ? `RUNDA ${teamRound}: STAŁY SPADEK PULSU -20% NA KONIEC RUNDY (NIEZALEŻNIE OD SŁÓW)`
+                    : `RUNDA ${teamRound}: STAŁY SPADEK PULSU -10% NA KONIEC RUNDY (NIEZALEŻNIE OD SŁÓW)`}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Pairs Turn Assignments */}
@@ -12271,6 +12285,15 @@ export default function App() {
                   <p className="text-rose-200 font-black tracking-widest text-xs uppercase mt-1.5">
                     POZOSTAŁO AKTYWNYCH PAR: {alivePairs.length} • W RUNDZIE {teamRound + 1} ODPOWIADA {(teamRound + 1) % 2 === 1 ? 'PARTNER #1' : 'PARTNER #2'}
                   </p>
+                  {teamRound >= 10 && (
+                    <span className={`mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[10px] font-black uppercase tracking-wider ${
+                      teamRound >= 16
+                        ? 'bg-red-500/20 border-red-400/55 text-red-200'
+                        : 'bg-orange-500/20 border-orange-400/55 text-orange-200'
+                    }`}>
+                      {teamRound >= 16 ? '🔥' : '⚡'} STAŁE OSŁABIENIE PULSU W RUNDZIE {teamRound}: -{teamRound >= 16 ? 20 : 10}%
+                    </span>
+                  )}
                 </>
               )}
             </div>
@@ -12357,19 +12380,23 @@ export default function App() {
                           <span className={pair.alive ? 'text-rose-200/85' : 'text-red-300'}>
                             {pair.alive ? `PULS PO RUNDZIE ${teamRound}` : `ROZSTANIE (0% — RUNDA ${pair.eliminatedRound})`}
                           </span>
-                          {(pair.alive || justBrokeUp) && (
-                            <span className={`font-mono text-[10px] px-2 py-0.5 rounded border ${
-                              pair.lastRoundMissedPenalty
-                                ? 'bg-red-500/25 border-red-400/50 text-red-200'
-                                : delta > 0
-                                  ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
-                                  : 'bg-white/10 border-white/15 text-white/70'
-                            }`}>
-                              {pair.lastRoundMissedPenalty
-                                ? `${answeredPartner}: BRAK SŁOWA (-20%)`
-                                : `${answeredPartner}: +${delta}% (${pair.lastRoundWords || 0} sł.)`}
-                            </span>
-                          )}
+                          {(pair.alive || justBrokeUp) && (() => {
+                            const decay = pair.lastRoundDecay ?? 0;
+                            const formattedDelta = delta > 0 ? `+${delta}%` : `${delta}%`;
+                            return (
+                              <span className={`font-mono text-[10px] px-2 py-0.5 rounded border ${
+                                pair.lastRoundMissedPenalty || delta < 0
+                                  ? 'bg-red-500/25 border-red-400/50 text-red-200'
+                                  : delta > 0
+                                    ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                                    : 'bg-white/10 border-white/15 text-white/70'
+                              }`}>
+                                {pair.lastRoundMissedPenalty
+                                  ? `${answeredPartner}: BRAK SŁOWA (-20%${decay > 0 ? `, spadek -${decay}%` : ''})`
+                                  : `${answeredPartner}: ${formattedDelta} (${pair.lastRoundWords || 0} sł.${decay > 0 ? `, spadek -${decay}%` : ''})`}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <div className="w-full h-3 bg-black/60 rounded-full overflow-hidden border border-white/10">
                           <div
